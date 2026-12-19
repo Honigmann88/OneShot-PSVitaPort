@@ -366,6 +366,98 @@ const Image &View::achievementToast(const AchievementToasts::Toast &toast) {
   return toastLayer.image;
 }
 
+const Image &View::oneshotDialog(int type, const std::string &title, const std::string &body,
+                                 const std::string &yesLabel, const std::string &noLabel,
+                                 int selectedButton, bool circleConfirms) {
+  const int w = 580;
+  const int padX = 28;
+  const int bodySize = 19;
+  const int lineH = 25;
+  const std::string shownTitle = title.empty() ? "OneShot" : title;
+  const std::string shownYes = yesLabel.empty() ? "Yes" : yesLabel;
+  const std::string shownNo = noLabel.empty() ? "No" : noLabel;
+  std::vector<std::string> lines = wrap(body.empty() ? " " : body, bodySize, w - padX * 2);
+  if (lines.size() > 10)
+    lines.resize(10);
+  if (lines.empty())
+    lines.push_back(" ");
+  const int h = std::max(210, std::min(430, 74 + int(lines.size()) * lineH + 92));
+  const int sel = selectedButton == 1 ? 1 : 0;
+  const std::string key = std::to_string(type) + "|" + shownTitle + "|" + body + "|" +
+                          shownYes + "|" + shownNo + "|" + std::to_string(sel) + "|" +
+                          (circleConfirms ? "c" : "x");
+  if (!beginLayer(oneshotDialogLayer, key, w, h))
+    return oneshotDialogLayer.image;
+
+  Canvas cv{surface, surfaceW, surfaceH};
+  std::array<int, 3> accent{{155, 115, 220}};
+  GlassEdge rim{165, 85, 120};
+  const char *badge = "i";
+  if (type == 1) {
+    badge = "?";
+  } else if (type == 2) {
+    accent = {235, 180, 65};
+    rim = {185, 100, 120};
+    badge = "!";
+  } else if (type == 3) {
+    accent = {230, 75, 90};
+    rim = {195, 105, 130};
+    badge = "X";
+  }
+
+  glassFill(cv, 0, 0, float(w), float(h), 14, {12, 13, 18}, 235);
+  glassFill(cv, 0, 0, float(w), 48, 14, {22, 24, 34}, 210);
+  glassFill(cv, 0, 34, float(w), 48, 0, {22, 24, 34}, 210);
+  glassFill(cv, 0, 47, float(w), 48, 0, accent, 110);
+  glassEdge(cv, 0, 0, float(w), float(h), 14, 1.5f, rim);
+
+  // Type badge on top-left
+  glassFill(cv, 18, 11, 44, 37, 13, accent, 230);
+  label(31, 14, badge, 17, {255, 255, 255}, 255, true, 0);
+  label(56, 12, shownTitle, 20, {255, 255, 255}, 255, true, -1, w - 74);
+
+  // Wrapped body text
+  int y = 64;
+  for (const auto &line : lines) {
+    label(padX, y, line, bodySize, {242, 244, 248}, 255, false, -1, w - padX * 2);
+    y += lineH;
+  }
+
+  // Buttons
+  const int btnW = 160;
+  const int btnH = 42;
+  const int gap = 24;
+  const int btnY = h - 76;
+  auto drawBtn = [&](int bx, const std::string &text, bool active) {
+    if (active) {
+      glassFill(cv, float(bx), float(btnY), float(bx + btnW), float(btnY + btnH), 10, accent, 235);
+      glassEdge(cv, float(bx), float(btnY), float(bx + btnW), float(btnY + btnH), 10, 1.2f, {220, 160, 180});
+      label(bx + btnW / 2, btnY + 10, text, 18, {255, 255, 255}, 255, true, 0, btnW - 16);
+    } else {
+      glassFill(cv, float(bx), float(btnY), float(bx + btnW), float(btnY + btnH), 10, {32, 35, 46}, 215);
+      glassEdge(cv, float(bx), float(btnY), float(bx + btnW), float(btnY + btnH), 10, 1.0f, {110, 65, 85});
+      label(bx + btnW / 2, btnY + 10, text, 18, {205, 210, 224}, 255, false, 0, btnW - 16);
+    }
+  };
+  if (type == 1) {
+    const int x0 = (w - (btnW * 2 + gap)) / 2;
+    drawBtn(x0, shownYes, sel == 0);
+    drawBtn(x0 + btnW + gap, shownNo, sel == 1);
+  } else {
+    const int x0 = (w - btnW) / 2;
+    drawBtn(x0, "OK", true);
+  }
+
+  // Subtle control hint footer
+  const char *hint = (type == 1)
+                         ? (circleConfirms ? "D-Pad: Choose   O: Confirm   X: No" : "D-Pad: Choose   X: Confirm   O: No")
+                         : (circleConfirms ? "O / X: OK" : "X / O: OK");
+  label(w / 2, h - 25, hint, 13, {165, 170, 186}, 235, false, 0, w - 32);
+
+  endLayer();
+  return oneshotDialogLayer.image;
+}
+
 void drawGameButtons(Image &image, int gameX, bool keyboardOpen, bool menuLit) {
   KeyboardRect menu;
   const bool hasMenu = GameKeyboard::menuRect(gameX, menu);

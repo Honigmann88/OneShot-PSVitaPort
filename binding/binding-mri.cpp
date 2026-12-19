@@ -341,6 +341,30 @@ bool hardrpgSteamAchievement(const char *id, bool unlock) {
     return RTEST(localAchievement(rb_str_new_cstr(id), unlock));
 }
 
+void hardrpgRegisterAchievements() {
+    try {
+        hardrpg::Paths paths;
+        auto game = runningAchievementKey(paths);
+        if (!game.empty())
+            hardrpg::registerAchievements(paths, game);
+    } catch (const std::exception &) {
+    }
+}
+
+bool hardrpgSteamAchievementLock(const char *id) {
+    if (!id)
+        return false;
+    try {
+        hardrpg::Paths paths;
+        auto game = runningAchievementKey(paths);
+        if (game.empty())
+            return false;
+        return hardrpg::lockAchievement(paths, game, id);
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 RB_METHOD(mkxpUnlockAchievement) {
     VALUE name;
     rb_scan_args(argc, argv, "1", &name);
@@ -355,6 +379,8 @@ RB_METHOD(mkxpAchievementUnlocked) {
 #endif
 #if defined(__vita__) && !defined(MKXPZ_NATIVE_LAUNCHER)
 bool hardrpgSteamAchievement(const char *, bool) { return false; }
+void hardrpgRegisterAchievements() {}
+bool hardrpgSteamAchievementLock(const char *) { return false; }
 #endif
 
 static void mriBindingInit() {

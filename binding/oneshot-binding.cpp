@@ -1,11 +1,27 @@
 #include "binding-util.h"
+#include "config.h"
+#include "display/graphics.h"
+#include "sharedstate.h"
 #include "util/debugwriter.h"
 
+#include <ruby/thread.h>
+#include <sys/stat.h>
 #include <zlib.h>
+#include <cctype>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
+
 #ifdef __vita__
+#include <psp2/apputil.h>
 #include <psp2/io/stat.h>
+#include <psp2/system_param.h>
+
+/* Defined in binding/binding-mri.cpp */
+bool hardrpgSteamAchievement(const char *id, bool unlock);
+bool hardrpgSteamAchievementLock(const char *id);
+void hardrpgRegisterAchievements();
 #endif
 
 namespace {
@@ -24,6 +40,104 @@ enum OneshotMsgType {
     MSG_WARN = 2,
     MSG_ERR = 3
 };
+
+std::string trimAsciiWhitespace(const std::string &s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])))
+        ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
+        --end;
+    return s.substr(start, end - start);
+}
+
+std::string trimTrailingSpaces(std::string s) {
+    while (!s.empty() && s.back() == ' ')
+        s.pop_back();
+    return s;
+}
+
+#ifdef __vita__
+void ensureVitaAppUtilInit() {
+    SceAppUtilInitParam initParam{};
+    SceAppUtilBootParam bootParam{};
+    sceAppUtilInit(&initParam, &bootParam);
+}
+
+std::string vitaSystemUserName() {
+    SceChar8 buf[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE + 1] = {};
+    int rc = sceAppUtilSystemParamGetString(SCE_SYSTEM_PARAM_ID_USERNAME,
+                                            buf, SCE_SYSTEM_PARAM_USERNAME_MAXSIZE);
+    if (rc < 0) {
+        ensureVitaAppUtilInit();
+        std::memset(buf, 0, sizeof(buf));
+        rc = sceAppUtilSystemParamGetString(SCE_SYSTEM_PARAM_ID_USERNAME,
+                                            buf, SCE_SYSTEM_PARAM_USERNAME_MAXSIZE);
+    }
+    if (rc < 0)
+        return "Player";
+    buf[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE] = 0;
+    std::string name = trimAsciiWhitespace(reinterpret_cast<const char *>(buf));
+    return name.empty() ? "Player" : name;
+}
+
+std::string vitaSystemLanguage() {
+    int lang = SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+    int rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &lang);
+    if (rc < 0) {
+        ensureVitaAppUtilInit();
+        lang = SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+        rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &lang);
+    }
+    if (rc < 0)
+        return "en";
+    switch (lang) {
+        case SCE_SYSTEM_PARAM_LANG_JAPANESE:      return "ja";
+        case SCE_SYSTEM_PARAM_LANG_FRENCH:        return "fr";
+        case SCE_SYSTEM_PARAM_LANG_SPANISH:       return "es";
+        case SCE_SYSTEM_PARAM_LANG_ITALIAN:       return "it";
+        case SCE_SYSTEM_PARAM_LANG_RUSSIAN:       return "ru";
+        case SCE_SYSTEM_PARAM_LANG_KOREAN:        return "ko";
+        case SCE_SYSTEM_PARAM_LANG_PORTUGUESE_BR:
+        case SCE_SYSTEM_PARAM_LANG_PORTUGUESE_PT: return "pt_BR";
+        case SCE_SYSTEM_PARAM_LANG_CHINESE_S:     return "zh_CN";
+        case SCE_SYSTEM_PARAM_LANG_CHINESE_T:     return "zh_CHT";
+        default:                                  return "en";
+    }
+}
+
+void ensureRegularFile(const char *path, const char *fallbackContent) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+        return;
+    FILE *fp = std::fopen(path, "wb");
+    if (fp) {
+        const size_t len = std::strlen(fallbackContent);
+        std::fwrite(fallbackContent, 1, len, fp);
+        std::fclose(fp);
+    }
+}
+#endif
+
+struct MsgBoxCallCtx {
+    int type = 0;
+    std::string title;
+    std::string body;
+    std::string yesLabel;
+    std::string noLabel;
+    bool result = true;
+};
+
+void *msgBoxWorkerFn(void *raw) {
+    MsgBoxCallCtx *ctx = static_cast<MsgBoxCallCtx *>(raw);
+    ctx->result = shState->graphics().showOneshotDialog(
+        ctx->type, ctx->title, ctx->body, ctx->yesLabel, ctx->noLabel);
+    return nullptr;
+}
+
+void msgBoxUbf(void *) {
+    shState->graphics().cancelOneshotDialog();
+}
 
 } // namespace
 
@@ -45,10 +159,26 @@ RB_METHOD(oneshotMsgBox) {
     VALUE body;
     VALUE title = Qnil;
     rb_get_args(argc, argv, "iS|S", &type, &body, &title RB_ARG_END);
-    std::string bodyStr(RSTRING_PTR(body), RSTRING_LEN(body));
+    std::string bodyStr = trimTrailingSpaces(std::string(RSTRING_PTR(body), RSTRING_LEN(body)));
     std::string titleStr = NIL_P(title) ? "" : std::string(RSTRING_PTR(title), RSTRING_LEN(title));
+    if (titleStr.empty())
+        titleStr = "OneShot";
     Debug() << "[OneShot] msgbox type=" << type << " title=" << titleStr << " body=" << bodyStr;
-    return Qtrue;
+
+    if (shState->graphics().isRenderThread()) {
+        bool res = shState->graphics().showOneshotDialog(type, titleStr, bodyStr, s_yesText, s_noText);
+        return rb_bool_new(res);
+    }
+
+    MsgBoxCallCtx ctx;
+    ctx.type = type;
+    ctx.title = titleStr;
+    ctx.body = bodyStr;
+    ctx.yesLabel = s_yesText;
+    ctx.noLabel = s_noText;
+    ctx.result = (type != MSG_YESNO);
+    rb_thread_call_without_gvl(msgBoxWorkerFn, &ctx, msgBoxUbf, nullptr);
+    return rb_bool_new(ctx.result);
 }
 
 RB_METHOD(oneshotTextInput) {
@@ -164,7 +294,11 @@ RB_METHOD(nikoDoYourThing) {
 
 RB_METHOD(steamEnabled) {
     RB_UNUSED_PARAM;
+#if defined(__vita__) && defined(MKXPZ_NATIVE_LAUNCHER)
+    return Qtrue;
+#else
     return Qfalse;
+#endif
 }
 
 RB_METHOD(steamUnlock) {
@@ -172,6 +306,9 @@ RB_METHOD(steamUnlock) {
     const char *name;
     rb_get_args(argc, argv, "z", &name RB_ARG_END);
     Debug() << "[OneShot] Steam.unlock name=" << name;
+#if defined(__vita__) && defined(MKXPZ_NATIVE_LAUNCHER)
+    hardrpgSteamAchievement(name, true);
+#endif
     return Qnil;
 }
 
@@ -180,6 +317,9 @@ RB_METHOD(steamLock) {
     const char *name;
     rb_get_args(argc, argv, "z", &name RB_ARG_END);
     Debug() << "[OneShot] Steam.lock name=" << name;
+#if defined(__vita__) && defined(MKXPZ_NATIVE_LAUNCHER)
+    hardrpgSteamAchievementLock(name);
+#endif
     return Qnil;
 }
 
@@ -187,7 +327,11 @@ RB_METHOD(steamUnlocked) {
     RB_UNUSED_PARAM;
     const char *name;
     rb_get_args(argc, argv, "z", &name RB_ARG_END);
+#if defined(__vita__) && defined(MKXPZ_NATIVE_LAUNCHER)
+    return rb_bool_new(hardrpgSteamAchievement(name, false));
+#else
     return Qfalse;
+#endif
 }
 
 // ---------------------------------------------------------------- Chroma
@@ -220,21 +364,67 @@ RB_METHOD(screenSet) {
 }
 
 void oneshotBindingInit() {
+    std::string userName = "Player";
+    std::string langCode = "en";
+
 #ifdef __vita__
+    sceIoMkdir("ux0:/data/hardrpg", 0777);
     sceIoMkdir("ux0:/data/hardrpg/oneshot_save", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/oneshot_save/save_backups", 0777);
     sceIoMkdir("ux0:/data/hardrpg/oneshot_docs", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/oneshot_docs/Oneshot", 0777);
+
+    userName = vitaSystemUserName();
+    langCode = vitaSystemLanguage();
+
+    struct stat st;
+    const bool isOneShot = (stat("Data/xScripts.rxdata", &st) == 0 && S_ISREG(st.st_mode));
+    if (isOneShot) {
+        ensureRegularFile("README.txt", "OneShot PS Vita\n");
+#ifdef MKXPZ_NATIVE_LAUNCHER
+        hardrpgRegisterAchievements();
 #endif
+        rb_eval_string(
+            "unless File.respond_to?(:_hardrpg_orig_chmod)\n"
+            "  class << File\n"
+            "    alias_method :_hardrpg_orig_chmod, :chmod if method_defined?(:chmod)\n"
+            "    def chmod(mode, *files)\n"
+            "      return files.length unless respond_to?(:_hardrpg_orig_chmod)\n"
+            "      begin\n"
+            "        _hardrpg_orig_chmod(mode, *files)\n"
+            "      rescue SystemCallError, NotImplementedError\n"
+            "        files.length\n"
+            "      end\n"
+            "    end\n"
+            "    alias_method :_hardrpg_orig_symlink, :symlink if method_defined?(:symlink)\n"
+            "    def symlink(old_name, new_name)\n"
+            "      begin\n"
+            "        return _hardrpg_orig_symlink(old_name, new_name) if respond_to?(:_hardrpg_orig_symlink)\n"
+            "      rescue SystemCallError, NotImplementedError\n"
+            "      end\n"
+            "      if File.file?(old_name)\n"
+            "        File.open(old_name, 'rb') do |inp|\n"
+            "          File.open(new_name, 'wb') { |out| out.write(inp.read) }\n"
+            "        end\n"
+            "      end\n"
+            "      0\n"
+            "    end\n"
+            "  end\n"
+            "end\n");
+    }
+#endif
+
     VALUE oneshot = rb_define_module("Oneshot");
     VALUE msg = rb_define_module_under(oneshot, "Msg");
 
     rb_const_set(oneshot, rb_intern("OS"), rb_utf8_str_new_cstr("vita"));
     rb_const_set(oneshot, rb_intern("DE"), rb_utf8_str_new_cstr("vita"));
-    rb_const_set(oneshot, rb_intern("USER_NAME"), rb_utf8_str_new_cstr("Player"));
+    rb_const_set(oneshot, rb_intern("USER_NAME"), rb_utf8_str_new_cstr(userName.c_str()));
     rb_const_set(oneshot, rb_intern("SAVE_PATH"), rb_utf8_str_new_cstr("ux0:/data/hardrpg/oneshot_save"));
     rb_const_set(oneshot, rb_intern("DOCS_PATH"), rb_utf8_str_new_cstr("ux0:/data/hardrpg/oneshot_docs"));
     rb_const_set(oneshot, rb_intern("GAME_PATH"), rb_utf8_str_new_cstr("ux0:/data/hardrpg/oneshot_docs"));
     rb_const_set(oneshot, rb_intern("JOURNAL"), rb_utf8_str_new_cstr("README.txt"));
-    rb_const_set(oneshot, rb_intern("LANG"), rb_utf8_str_new_cstr("en"));
+    rb_const_set(oneshot, rb_intern("LANG"), rb_utf8_str_new_cstr(langCode.c_str()));
 
     rb_const_set(msg, rb_intern("INFO"), INT2FIX(MSG_INFO));
     rb_const_set(msg, rb_intern("YESNO"), INT2FIX(MSG_YESNO));
@@ -265,8 +455,13 @@ void oneshotBindingInit() {
     _rb_define_module_function(niko, "do_your_thing", nikoDoYourThing);
 
     VALUE steam = rb_define_module("Steam");
+#if defined(__vita__) && defined(MKXPZ_NATIVE_LAUNCHER)
+    rb_const_set(steam, rb_intern("USER_NAME"), rb_utf8_str_new_cstr(userName.c_str()));
+    rb_const_set(steam, rb_intern("LANG"), rb_utf8_str_new_cstr(langCode.c_str()));
+#else
     rb_const_set(steam, rb_intern("USER_NAME"), Qnil);
     rb_const_set(steam, rb_intern("LANG"), Qnil);
+#endif
     _rb_define_module_function(steam, "enabled?", steamEnabled);
     _rb_define_module_function(steam, "unlock", steamUnlock);
     _rb_define_module_function(steam, "lock", steamLock);

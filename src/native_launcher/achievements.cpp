@@ -188,6 +188,13 @@ bool achievementUnlocked(const Paths &paths, const std::string &game, const std:
   return validGame(game) && validId(id) && markerExists(markerDir(paths, game) + "/" + encode(id));
 }
 
+bool lockAchievement(const Paths &paths, const std::string &game, const std::string &id) {
+  if (!validGame(game) || !validId(id))
+    return false;
+  auto path = markerDir(paths, game) + "/" + encode(id);
+  return unlink(path.c_str()) == 0 || errno == ENOENT;
+}
+
 GameAchievements gameAchievements(const Paths &paths, const Entry &entry) {
   const auto game = key(entry.node.identity(paths));
   const auto dir = markerDir(paths, game);

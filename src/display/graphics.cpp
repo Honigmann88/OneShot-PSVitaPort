@@ -1836,6 +1836,129 @@ struct GraphicsPrivate {
     
     SDL_mutex *glResourceLock;
     bool multithreadedMode;
+
+    SDL_threadID rgssThreadId;
+    SDL_mutex *oneshotDialogMutex;
+    SDL_cond *oneshotDialogCond;
+    struct OneshotDialogReq {
+        bool slotBusy = false;
+        bool pending = false;
+        bool done = false;
+        bool cancelled = false;
+        bool result = true;
+        int type = 0;
+        std::string title, body, yesLabel, noLabel;
+    } oneshotDialog;
+    bool oneshotDialogOpen = false;
+    int oneshotDialogType = 0;
+    int oneshotDialogSel = 0;
+    std::string oneshotDialogTitle, oneshotDialogBody, oneshotDialogYes, oneshotDialogNo;
+
+    bool runOneshotDialogModal(int type, const std::string &title, const std::string &body,
+                               const std::string &yesLabel, const std::string &noLabel) {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        oneshotDialogType = type;
+        oneshotDialogTitle = title;
+        oneshotDialogBody = body;
+        oneshotDialogYes = yesLabel;
+        oneshotDialogNo = noLabel;
+        oneshotDialogSel = 0;
+        oneshotDialogOpen = true;
+        threadData->ethread->setGameMenuOpen(true);
+        if (fastForward.active) {
+            fastForward.active = false;
+            applyFrameRate();
+        }
+        const bool circleConfirms = hardrpg::confirmIsCircle();
+        const uint32_t confirmMask = circleConfirms ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
+        const uint32_t cancelMask = circleConfirms ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+        SceCtrlData pad = {};
+        uint32_t prevButtons = 0;
+        if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0)
+            prevButtons = pad.buttons;
+        int prevStickDir = 0;
+        bool chosen = (type != 1);
+        for (;;) {
+            if (threadData->rqTerm || threadData->ethread->returnToLauncherRequested()) {
+                chosen = false;
+                break;
+            }
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
+                const uint32_t pressed = pad.buttons & ~prevButtons;
+                prevButtons = pad.buttons;
+                const int stickDir = pad.lx < 80 ? -1 : (pad.lx > 176 ? 1 : 0);
+                const bool stickLeft = (stickDir == -1 && prevStickDir != -1);
+                const bool stickRight = (stickDir == 1 && prevStickDir != 1);
+                prevStickDir = stickDir;
+                if (type == 1) {
+                    if ((pressed & SCE_CTRL_LEFT) || stickLeft)
+                        oneshotDialogSel = 0;
+                    else if ((pressed & SCE_CTRL_RIGHT) || stickRight)
+                        oneshotDialogSel = 1;
+                    else if (pressed & confirmMask) {
+                        chosen = (oneshotDialogSel == 0);
+                        break;
+                    } else if (pressed & cancelMask) {
+                        chosen = false;
+                        break;
+                    }
+                } else {
+                    if (pressed & (confirmMask | cancelMask | SCE_CTRL_START)) {
+                        chosen = true;
+                        break;
+                    }
+                }
+            }
+            checkResize();
+            redrawScreen();
+        }
+        oneshotDialogOpen = false;
+        for (int frame = 0; frame < 30 && !threadData->rqTerm; ++frame) {
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0 || !pad.buttons)
+                break;
+            redrawScreen();
+        }
+        vitaResetControls();
+        vitaPadReset();
+        threadData->ethread->setGameMenuOpen(false);
+        fpsLimiter.resetFrameAdjust();
+        return chosen;
+#else
+        (void)type; (void)title; (void)body; (void)yesLabel; (void)noLabel;
+        return true;
+#endif
+    }
+
+    void serviceOneshotDialog() {
+        SDL_LockMutex(oneshotDialogMutex);
+        if (!oneshotDialog.pending) {
+            SDL_UnlockMutex(oneshotDialogMutex);
+            return;
+        }
+        const int type = oneshotDialog.type;
+        const std::string title = oneshotDialog.title;
+        const std::string body = oneshotDialog.body;
+        const std::string yesLabel = oneshotDialog.yesLabel;
+        const std::string noLabel = oneshotDialog.noLabel;
+        oneshotDialog.pending = false;
+        SDL_UnlockMutex(oneshotDialogMutex);
+
+        const bool res = runOneshotDialogModal(type, title, body, yesLabel, noLabel);
+
+        SDL_LockMutex(oneshotDialogMutex);
+        oneshotDialog.result = res;
+        oneshotDialog.done = true;
+        SDL_CondBroadcast(oneshotDialogCond);
+        SDL_UnlockMutex(oneshotDialogMutex);
+    }
+
+    void cancelPendingOneshotDialog() {
+        SDL_LockMutex(oneshotDialogMutex);
+        oneshotDialog.cancelled = true;
+        oneshotDialog.done = true;
+        SDL_CondBroadcast(oneshotDialogCond);
+        SDL_UnlockMutex(oneshotDialogMutex);
+    }
     
     /* Global list of all live Disposables
      * (disposed on reset) */
@@ -1863,6 +1986,9 @@ struct GraphicsPrivate {
         avgFPSLock = SDL_CreateMutex();
         fastForward.allowed = rtData->config.fastForward;
         glResourceLock = SDL_CreateMutex();
+        rgssThreadId = SDL_ThreadID();
+        oneshotDialogMutex = SDL_CreateMutex();
+        oneshotDialogCond = SDL_CreateCond();
         
         if (integerScaleActive) {
             integerScaleFactor = Vec2i(0, 0);
@@ -1887,10 +2013,13 @@ struct GraphicsPrivate {
     }
     
     ~GraphicsPrivate() {
+        cancelPendingOneshotDialog();
         TEXFBO::fini(frozenScene);
         TEXFBO::fini(integerScaleBuffer);
         SDL_DestroyMutex(avgFPSLock);
         SDL_DestroyMutex(glResourceLock);
+        SDL_DestroyCond(oneshotDialogCond);
+        SDL_DestroyMutex(oneshotDialogMutex);
     }
     
     void updateScreenResoRatio(RGSSThreadData *rtData) {
@@ -2010,6 +2139,7 @@ struct GraphicsPrivate {
     }
     
     void shutdown() {
+        cancelPendingOneshotDialog();
         threadData->rqTermAck.set();
         shState->texPool().disable();
         
@@ -2061,6 +2191,13 @@ struct GraphicsPrivate {
                 gameMenuLayer.drawToast(overlayView->achievementToast(achievementToasts.current()), at.x, at.y,
                                         at.alpha, winSize.x, winSize.y);
             }
+        }
+        if (oneshotDialogOpen && ensureOverlayView()) {
+            gameMenuLayer.drawOneshotDialog(
+                overlayView->oneshotDialog(oneshotDialogType, oneshotDialogTitle, oneshotDialogBody,
+                                           oneshotDialogYes, oneshotDialogNo, oneshotDialogSel,
+                                           hardrpg::confirmIsCircle()),
+                winSize.x, winSize.y);
         }
 #endif
 #ifdef MKXPZ_VITA_DIAGNOSTICS
@@ -2252,6 +2389,9 @@ struct GraphicsPrivate {
             gameMenuLayer.prepareGlass(screen.getPP().frontBuffer().tex.gl,
                                        IntRect(scOffset.x, scOffset.y, scSize.x, scSize.y));
         else if (gameMenu.isOpen() && gameMenuView)
+            gameMenuLayer.prepareMenuGlass(screen.getPP().frontBuffer().tex.gl,
+                                           IntRect(scOffset.x, scOffset.y, scSize.x, scSize.y));
+        else if (oneshotDialogOpen)
             gameMenuLayer.prepareMenuGlass(screen.getPP().frontBuffer().tex.gl,
                                            IntRect(scOffset.x, scOffset.y, scSize.x, scSize.y));
         /* The achievement popup's glass, along the top of this frame. */
@@ -2869,6 +3009,7 @@ void Graphics::update(bool checkForShutdown) {
     
     p->checkSyncLock();
     p->updateFastForward();
+    p->serviceOneshotDialog();
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
     if (!p->frozen && p->playingGame())
         p->updateGameOverlays();
@@ -3396,6 +3537,47 @@ void Graphics::showAchievement(const std::string &name, const std::string &descr
 #else
     (void)name, (void)description, (void)icon;
 #endif
+}
+
+bool Graphics::isRenderThread() const {
+    return SDL_ThreadID() == p->rgssThreadId;
+}
+
+bool Graphics::showOneshotDialog(int type, const std::string &title, const std::string &body,
+                                 const std::string &yesLabel, const std::string &noLabel) {
+    if (isRenderThread())
+        return p->runOneshotDialogModal(type, title, body, yesLabel, noLabel);
+
+    SDL_LockMutex(p->oneshotDialogMutex);
+    while (p->oneshotDialog.slotBusy && !p->threadData->rqTerm)
+        SDL_CondWaitTimeout(p->oneshotDialogCond, p->oneshotDialogMutex, 50);
+    if (p->threadData->rqTerm) {
+        SDL_UnlockMutex(p->oneshotDialogMutex);
+        return false;
+    }
+    p->oneshotDialog.slotBusy = true;
+    p->oneshotDialog.pending = true;
+    p->oneshotDialog.done = false;
+    p->oneshotDialog.cancelled = false;
+    p->oneshotDialog.result = true;
+    p->oneshotDialog.type = type;
+    p->oneshotDialog.title = title;
+    p->oneshotDialog.body = body;
+    p->oneshotDialog.yesLabel = yesLabel;
+    p->oneshotDialog.noLabel = noLabel;
+    SDL_CondBroadcast(p->oneshotDialogCond);
+    while (!p->oneshotDialog.done && !p->oneshotDialog.cancelled && !p->threadData->rqTerm)
+        SDL_CondWaitTimeout(p->oneshotDialogCond, p->oneshotDialogMutex, 50);
+    const bool res = p->oneshotDialog.result;
+    p->oneshotDialog.slotBusy = false;
+    p->oneshotDialog.pending = false;
+    SDL_CondBroadcast(p->oneshotDialogCond);
+    SDL_UnlockMutex(p->oneshotDialogMutex);
+    return res;
+}
+
+void Graphics::cancelOneshotDialog() {
+    p->cancelPendingOneshotDialog();
 }
 
 void Graphics::reset() {

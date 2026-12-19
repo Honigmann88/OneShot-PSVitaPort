@@ -42,6 +42,7 @@ std::string achievementGameKey(const Paths &, const std::string &configPath,
 bool registerAchievements(const Paths &, const std::string &game);
 // fresh (when given) is set when this call earned it, not an earlier one.
 bool unlockAchievement(const Paths &, const std::string &game, const std::string &id, bool *fresh = nullptr);
+bool lockAchievement(const Paths &, const std::string &game, const std::string &id);
 // What the popup shows for an achievement a running game just earned: its
 // name, description and the earned icon's file (empty without one), from the
 // same catalogs as the list. gameFolder is the running game's folder.

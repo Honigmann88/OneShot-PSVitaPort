@@ -86,6 +86,12 @@ public:
      * launcher builds; elsewhere nothing). icon is a file, or empty. */
     void showAchievement(const std::string &name, const std::string &description, const std::string &icon);
 
+    /* OneShot: thread-safe modal dialog dispatched to the render thread. */
+    bool isRenderThread() const;
+    bool showOneshotDialog(int type, const std::string &title, const std::string &body,
+                           const std::string &yesLabel, const std::string &noLabel);
+    void cancelOneshotDialog();
+
     /* Non-standard extension */
     DECL_ATTR( Fullscreen, bool )
     DECL_ATTR( ShowCursor, bool )

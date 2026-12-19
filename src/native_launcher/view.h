@@ -87,6 +87,10 @@ public:
   const Image &touchButton(const std::string &text, int w, int h);
   // The achievement popup's card (AchievementToasts::width x height).
   const Image &achievementToast(const AchievementToasts::Toast &);
+  // Thread-safe modal dialog card for OneShot's Oneshot.msgbox / EdText.msgbox.
+  const Image &oneshotDialog(int type, const std::string &title, const std::string &body,
+                             const std::string &yesLabel, const std::string &noLabel,
+                             int selectedButton, bool circleConfirms);
   bool gpu = false;      // the presenter draws scene; pixels hold nothing
   // Drawn over a running game: sheets keep a see-through background and
   // pixels start transparent (premultiplied alpha).
@@ -188,7 +192,7 @@ private:
   Image shoulderGlow[2];
   int shoulderX[2] = {0, 0}, shoulderY[2] = {0, 0};
   const Image &shoulder(int side, int &x, int &y);
-  Layer statsLayer, previewLayer, toastLayer;
+  Layer statsLayer, previewLayer, toastLayer, oneshotDialogLayer;
   std::map<std::string, Layer> touchButtonCache;
   std::list<std::pair<std::string, Image>> keyboardImages; // newest first
   void centredLabel(float cx, float cy, const std::string &text, int size);

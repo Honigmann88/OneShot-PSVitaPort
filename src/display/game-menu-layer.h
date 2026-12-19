@@ -457,6 +457,26 @@ public:
         end();
     }
 
+    // Centered OneShot modal dialog over the dimmed/blurred live frame.
+    void drawOneshotDialog(const hardrpg::Image &card, int winW, int winH) {
+        if (card.empty() || !begin(winW, winH))
+            return;
+        if (menuGlassFresh && glassProgram) {
+            glState.program.set(glassProgram);
+            glUniform1i(glassImage, 0);
+            glBindTexture(GL_TEXTURE_2D, menuQuarter.tex.gl);
+            glassQuad(0, 0, 960, 544, 0, 0, 1, 1, 0);
+            glState.program.set(program);
+            quad(0, 0, 960, 544, 0.03f, 0.03f, 0.05f, 0.56f, 0, nullptr);
+        } else
+            quad(0, 0, 960, 544, 0.03f, 0.03f, 0.05f, 0.72f, 0, nullptr);
+        menuGlassFresh = false;
+        const float x = (960.f - float(card.width)) * 0.5f;
+        const float y = (544.f - float(card.height)) * 0.5f;
+        quad(x, y, float(card.width), float(card.height), 1, 1, 1, 1, 0, &card);
+        end();
+    }
+
     // Before the game is drawn to the screen while the menu is open: the
     // whole frame at a quarter size, stretched back when the menu is drawn.
     void prepareMenuGlass(GLuint game, const IntRect &gameRect) {
