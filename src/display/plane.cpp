@@ -46,6 +46,7 @@ static float fwrap(float value, float range)
 struct PlanePrivate
 {
 	Bitmap *bitmap;
+	Rect *srcRect;
 
 	sigslot::connection bitmapDispCon;
 
@@ -66,9 +67,11 @@ struct PlanePrivate
 	EtcTemps tmp;
 
 	sigslot::connection prepareCon;
+	sigslot::connection srcRectCon;
 
 	PlanePrivate()
 	    : bitmap(0),
+	      srcRect(&tmp.rect),
 	      opacity(255),
 	      blendType(BlendNormal),
 	      color(&tmp.color),
@@ -77,6 +80,7 @@ struct PlanePrivate
 	      zoomX(1), zoomY(1),
 	      quadSourceDirty(false)
 	{
+		updateSrcRectCon();
 		prepareCon = shState->prepareDraw.connect
 		        (&PlanePrivate::prepare, this);
 
@@ -85,9 +89,21 @@ struct PlanePrivate
 
 	~PlanePrivate()
 	{
+		srcRectCon.disconnect();
 		prepareCon.disconnect();
 		
 		bitmapDisposal();
+	}
+
+	void onSrcRectChange()
+	{
+		quadSourceDirty = true;
+	}
+
+	void updateSrcRectCon()
+	{
+		srcRectCon.disconnect();
+		srcRectCon = srcRect->valueChanged.connect(&PlanePrivate::onSrcRectChange, this);
 	}
 
 	void bitmapDisposal()
@@ -98,26 +114,35 @@ struct PlanePrivate
 
 	void updateQuadSource()
 	{
-		if (gl.npot_repeat)
-		{
-			FloatRect srcRect;
-			srcRect.x = (sceneGeo.orig.x + ox) / zoomX;
-			srcRect.y = (sceneGeo.orig.y + oy) / zoomY;
-			srcRect.w = sceneGeo.rect.w / zoomX;
-			srcRect.h = sceneGeo.rect.h / zoomY;
+		if (nullOrDisposed(bitmap))
+			return;
 
-			Quad::setTexRect(&qArray.vertices[0], srcRect);
+		if (gl.npot_repeat && srcRect->toIntRect() == bitmap->rect())
+		{
+			qArray.resize(1);
+			Quad::setPosRect(&qArray.vertices[0], FloatRect(sceneGeo.rect));
+
+			FloatRect rect;
+			rect.x = (sceneGeo.orig.x + ox) / zoomX;
+			rect.y = (sceneGeo.orig.y + oy) / zoomY;
+			rect.w = sceneGeo.rect.w / zoomX;
+			rect.h = sceneGeo.rect.h / zoomY;
+
+			Quad::setTexRect(&qArray.vertices[0], rect);
 			qArray.commit();
 
 			return;
 		}
 
-		if (nullOrDisposed(bitmap))
-			return;
-
 		/* Scaled (zoomed) bitmap dimensions */
-		float sw = bitmap->width()  * zoomX;
-		float sh = bitmap->height() * zoomY;
+		float sw = srcRect->width  * zoomX;
+		float sh = srcRect->height * zoomY;
+		if (sw <= 0 || sh <= 0)
+		{
+			qArray.resize(0);
+			qArray.commit();
+			return;
+		}
 
 		/* Plane offset wrapped by scaled bitmap dims */
 		float wox = fwrap(ox, sw);
@@ -131,7 +156,7 @@ struct PlanePrivate
 		size_t tilesX = ceil((vpw - sw + wox) / sw) + 1;
 		size_t tilesY = ceil((vph - sh + woy) / sh) + 1;
 
-		FloatRect tex = bitmap->rect();
+		FloatRect tex = srcRect->toFloatRect();
 
 		qArray.resize(tilesX * tilesY);
 
@@ -175,6 +200,7 @@ DEF_ATTR_RD_SIMPLE(Plane, ZoomX,     float,   p->zoomX)
 DEF_ATTR_RD_SIMPLE(Plane, ZoomY,     float,   p->zoomY)
 DEF_ATTR_RD_SIMPLE(Plane, BlendType, int,     p->blendType)
 
+DEF_ATTR_SIMPLE(Plane, SrcRect,   Rect&,  *p->srcRect)
 DEF_ATTR_SIMPLE(Plane, Opacity,   int,     p->opacity)
 DEF_ATTR_SIMPLE(Plane, Color,     Color&, *p->color)
 DEF_ATTR_SIMPLE(Plane, Tone,      Tone&,  *p->tone)
@@ -201,6 +227,9 @@ void Plane::setBitmap(Bitmap *value)
 	p->bitmapDispCon = value->wasDisposed.connect(&PlanePrivate::bitmapDisposal, p);
 
 	value->ensureNonMega();
+
+	*p->srcRect = value->rect();
+	p->onSrcRectChange();
 }
 
 void Plane::setOX(int value)
@@ -268,8 +297,11 @@ void Plane::setBlendType(int value)
 
 void Plane::initDynAttribs()
 {
+	p->srcRect = new Rect;
 	p->color = new Color;
 	p->tone = new Tone;
+
+	p->updateSrcRectCon();
 }
 
 void Plane::draw()
@@ -311,12 +343,14 @@ void Plane::draw()
 
 	p->bitmap->bindTex(*base);
 
-	if (gl.npot_repeat)
+	const bool useRepeat = gl.npot_repeat && p->srcRect->toIntRect() == p->bitmap->rect();
+
+	if (useRepeat)
 		TEX::setRepeat(true);
 
 	p->qArray.draw();
 
-	if (gl.npot_repeat)
+	if (useRepeat)
 		TEX::setRepeat(false);
 
 	glState.blendMode.pop();
@@ -324,9 +358,6 @@ void Plane::draw()
 
 void Plane::onGeometryChange(const Scene::Geometry &geo)
 {
-	if (gl.npot_repeat)
-		Quad::setPosRect(&p->qArray.vertices[0], FloatRect(geo.rect));
-
 	p->sceneGeo = geo;
 	p->quadSourceDirty = true;
 }

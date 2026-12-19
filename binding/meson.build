@@ -39,7 +39,8 @@ binding_source = [files(
     'essentials-natives.cpp',
     'json-natives.cpp',
     'fs-natives.cpp',
-    'hardrpg-prof.cpp'
+    'hardrpg-prof.cpp',
+    'oneshot-binding.cpp'
 )]
 
 if miniffi == true

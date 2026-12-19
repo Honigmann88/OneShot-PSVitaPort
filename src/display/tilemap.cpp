@@ -257,6 +257,7 @@ struct TilemapPrivate
 	Table *mapData;
 	Table *priorities;
 	bool visible;
+	bool wrapping;
 	Vec2i origin;
 
 	Vec2i dispPos;
@@ -396,6 +397,7 @@ struct TilemapPrivate
 	      mapData(0),
 	      priorities(0),
 	      visible(true),
+	      wrapping(false),
 	      flashAlphaIdx(0),
 	      atlasSizeDirty(false),
 	      atlasDirty(false),
@@ -1317,8 +1319,13 @@ struct TilemapPrivate
 
 	void handleTile(int x, int y, int z)
 	{
+		int ox = x + viewpPos.x;
+		int oy = y + viewpPos.y;
+		if (!wrapping && (ox < 0 || oy < 0 || ox >= mapData->xSize() || oy >= mapData->ySize()))
+			return;
+
 		int tileInd =
-			tableGetWrapped(*mapData, x + viewpPos.x, y + viewpPos.y, z);
+			tableGetWrapped(*mapData, ox, oy, z);
 
 		/* Check for empty space */
 		if (tileInd < 48)
@@ -1965,6 +1972,7 @@ DEF_ATTR_RD_SIMPLE(Tilemap, MapData, Table*, p->mapData)
 DEF_ATTR_RD_SIMPLE(Tilemap, FlashData, Table*, p->flashMap.getData())
 DEF_ATTR_RD_SIMPLE(Tilemap, Priorities, Table*, p->priorities)
 DEF_ATTR_RD_SIMPLE(Tilemap, Visible, bool, p->visible)
+DEF_ATTR_RD_SIMPLE(Tilemap, Wrapping, bool, p->wrapping)
 DEF_ATTR_RD_SIMPLE(Tilemap, OX, int, p->origin.x)
 DEF_ATTR_RD_SIMPLE(Tilemap, OY, int, p->origin.y)
 
@@ -2060,6 +2068,17 @@ void Tilemap::setVisible(bool value)
 	p->elem.ground->setVisible(value);
 	for (size_t i = 0; i < p->elem.activeLayers; ++i)
 		p->elem.zlayers[i]->setVisible(value);
+}
+
+void Tilemap::setWrapping(bool value)
+{
+	guardDisposed();
+
+	if (p->wrapping == value)
+		return;
+
+	p->wrapping = value;
+	p->buffersDirty = true;
 }
 
 void Tilemap::setOX(int value)

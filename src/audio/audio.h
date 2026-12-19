@@ -47,6 +47,8 @@ public:
 	void bgmFade(int time, int track = -127);
     int bgmGetVolume(int track = -127);
     void bgmSetVolume(int volume = 100, int track = -127);
+    int sfxGetVolume() const;
+    void sfxSetVolume(int volume = 100);
 
 	void bgsPlay(const char *filename,
 	             int volume = 100,

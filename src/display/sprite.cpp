@@ -122,6 +122,7 @@ struct SpritePrivate
     Vec2 patternZoom;
     
     bool invert;
+    bool obscured;
     
     Scene::Geometry sceneGeo;
     
@@ -170,6 +171,7 @@ struct SpritePrivate
     patternTile(true),
     patternOpacity(255),
     invert(false),
+    obscured(false),
     isVisible(false),
     color(&tmp.color),
     tone(&tmp.tone)
@@ -841,6 +843,7 @@ DEF_ATTR_SIMPLE(Sprite, PatternScrollY, int, p->patternScroll.y)
 DEF_ATTR_SIMPLE(Sprite, PatternZoomX, float, p->patternZoom.x)
 DEF_ATTR_SIMPLE(Sprite, PatternZoomY, float, p->patternZoom.y)
 DEF_ATTR_SIMPLE(Sprite, Invert,      bool,    p->invert)
+DEF_ATTR_SIMPLE(Sprite, Obscured,    bool,    p->obscured)
 
 void Sprite::setBitmap(Bitmap *bitmap)
 {

@@ -52,6 +52,7 @@ struct AudioPrivate
 	SyncPoint &syncPoint;
     
     float volumeRatio;
+    int sfxVolume;
 
 	/* The 'MeWatch' is responsible for detecting
 	 * a playing ME, quickly fading out the BGM and
@@ -78,7 +79,8 @@ struct AudioPrivate
 	      me(ALStream::NotLooped, "me"),
 	      se(rtData.config),
 	      syncPoint(rtData.syncPoint),
-          volumeRatio(1)
+          volumeRatio(1),
+          sfxVolume(100)
 	{
         for (int i = 0; i < rtData.config.BGM.trackCount; i++) {
             std::string id = std::string("bgm" + std::to_string(i));
@@ -362,14 +364,29 @@ int Audio::bgmGetVolume(int track)
 
 void Audio::bgmSetVolume(int volume, int track)
 {
-    float vol = volume / 100.0;
+    if (volume < 0) volume = 0;
+    else if (volume > 100) volume = 100;
+    float vol = volume / 100.0f;
     if (track == -127) {
         for (auto track : p->bgmTracks)
             track->setVolume(AudioStream::BaseRatio, vol);
-        
+        p->me.setVolume(AudioStream::BaseRatio, vol);
         return;
     }
     p->getTrackByIndex(track)->setVolume(AudioStream::Base, vol);
+}
+
+int Audio::sfxGetVolume() const
+{
+    return p->sfxVolume;
+}
+
+void Audio::sfxSetVolume(int volume)
+{
+    if (volume < 0) volume = 0;
+    else if (volume > 100) volume = 100;
+    p->sfxVolume = volume;
+    p->bgs.setVolume(AudioStream::BaseRatio, p->sfxVolume / 100.0f);
 }
 
 
@@ -417,7 +434,7 @@ void Audio::sePlay(const char *filename,
                    int pitch)
 {
 	std::string fullPath = resolveVitaAudioPath("Audio/SE/", filename);
-	p->se.play(fullPath, volume, pitch);
+	p->se.play(fullPath, (volume * p->sfxVolume) / 100, pitch);
 }
 
 bool Audio::seHolds(const char *filename)

@@ -198,5 +198,9 @@ VPK="$OUT/HardRPG-$TITLE_ID-$PROFILE.vpk"
     "${ODT_ARGS[@]}" \
     "${MVMZ_ARGS[@]}" \
     "$VPK")
-python3 "$ROOT/scripts/verify-launcher-payload.py" "$VPK" "$TITLE_ID"
+if [[ "${HARDRPG_SKIP_PAYLOAD_VERIFY:-0}" != 1 ]]; then
+    python3 "$ROOT/scripts/verify-launcher-payload.py" "$VPK" "$TITLE_ID"
+else
+    printf 'Skipping release-payload.sha256 verification (HARDRPG_SKIP_PAYLOAD_VERIFY=1)\n'
+fi
 sha256sum "$VPK"

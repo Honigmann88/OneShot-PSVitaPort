@@ -24,6 +24,7 @@
 #include "display/bitmap.h"
 #endif
 #include "audio/audio.h"
+#include "input/input.h"
 #include "filesystem/filesystem.h"
 #include "display/graphics.h"
 #include "display/font.h"
@@ -208,6 +209,7 @@ void audioBindingInit();
 void graphicsBindingInit();
 
 void fileIntBindingInit();
+void oneshotBindingInit();
 
 #ifdef MKXPZ_MINIFFI
 void MiniFFIBindingInit();
@@ -242,6 +244,19 @@ RB_METHOD(mkxpSetTitle);
 RB_METHOD(mkxpGetTitle);
 RB_METHOD(mkxpDesensitize);
 RB_METHOD(mkxpPuts);
+#ifdef __vita__
+RB_METHOD(mkxpMouseInWindow) {
+    RB_UNUSED_PARAM;
+    return rb_bool_new(shState->input().mouseInWindow());
+}
+
+RB_METHOD(mkxpRawKeyStates) {
+    RB_UNUSED_PARAM;
+    uint8_t *states = shState->input().rawKeyStates();
+    unsigned int len = shState->input().rawKeyStatesLength();
+    return rb_str_new(reinterpret_cast<const char *>(states), len);
+}
+#endif
 
 RB_METHOD(mkxpPlatform);
 RB_METHOD(mkxpIsMacHost);
@@ -364,6 +379,7 @@ static void mriBindingInit() {
     graphicsBindingInit();
     
     fileIntBindingInit();
+    oneshotBindingInit();
     
 #ifdef MKXPZ_MINIFFI
     MiniFFIBindingInit();
@@ -464,6 +480,8 @@ static void mriBindingInit() {
     VALUE desktopMkxp = rb_define_module("MKXP");
     _rb_define_module_function(desktopMkxp, "data_directory", mkxpGameDataDirectory);
     _rb_define_module_function(desktopMkxp, "puts", mkxpPuts);
+    _rb_define_module_function(desktopMkxp, "mouse_in_window", mkxpMouseInWindow);
+    _rb_define_module_function(desktopMkxp, "raw_key_states", mkxpRawKeyStates);
 #endif
     _rb_define_module_function(mod, "set_window_title", mkxpSetTitle);
     _rb_define_module_function(mod, "window_title", mkxpGetTitle);

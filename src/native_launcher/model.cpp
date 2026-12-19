@@ -1119,6 +1119,29 @@ bool game(const Node &node, Entry &result) {
   auto fs = node.files();
   auto ini = gameIniName(fs, [&](const std::string &name) { return node.read(name); });
   if (ini.empty() && gameVersion(object(), fs) != 4) {
+    bool isOneShot = false;
+    for (const auto &f : fs) {
+      if (f.directory && lower(f.name) == "data") {
+        try {
+          for (const auto &df : node.child(f.name).files()) {
+            if (!df.directory && lower(df.name) == "xscripts.rxdata") {
+              isOneShot = true;
+              break;
+            }
+          }
+        } catch (const std::exception &) {
+        }
+        break;
+      }
+    }
+    if (isOneShot) {
+      result = {"OneShot", Kind::Game, node, 1};
+      if (node.archive) {
+        if (zipGames.size() >= 64) zipGames.clear();
+        zipGames[id] = {st.st_size, st.st_mtime, st.st_ctime, result};
+      }
+      return true;
+    }
     int web = webGameVersion(fs, [&](const std::string &sub) {
       Node n = node;
       for (auto &part : split(sub, '/'))

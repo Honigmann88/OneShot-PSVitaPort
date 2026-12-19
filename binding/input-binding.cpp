@@ -567,10 +567,22 @@ struct {
     {"MOUSEMIDDLE", Input::MouseMiddle},
     {"MOUSERIGHT", Input::MouseRight},
     {"MOUSEX1", Input::MouseX1},
-    {"MOUSEX2", Input::MouseX2}
+    {"MOUSEX2", Input::MouseX2},
+
+    {"ACTION", Input::C},
+    {"CANCEL", Input::B},
+    {"MENU", Input::X},
+    {"ITEMS", Input::Y},
+    {"RUN", Input::A},
+    {"DEACTIVATE", Input::Z}
 };
 
 static elementsN(buttonCodes);
+
+RB_METHOD(inputQuit) {
+    RB_UNUSED_PARAM;
+    return Qfalse;
+}
 
 #ifdef __vita__
 RB_METHOD(inputVitaControls) {
@@ -617,6 +629,7 @@ void inputBindingInit() {
     _rb_define_module_function(module, "mouse_in_window?", inputMouseInWindow);
     
     _rb_define_module_function(module, "raw_key_states", inputRawKeyStates);
+    _rb_define_module_function(module, "quit?", inputQuit);
     
     VALUE submod = rb_define_module_under(module, "Controller");
     _rb_define_module_function(submod, "connected?", inputControllerConnected);

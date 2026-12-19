@@ -650,6 +650,13 @@ void Config::readGameINI() {
     }
     else
         Debug() << "Could not read" << iniFileName;
+
+    if (game.scripts.empty() && mkxp_fs::fileExists("Data/xScripts.rxdata")) {
+        if (game.title.empty())
+            game.title = "OneShot";
+        game.scripts = "Data/xScripts.rxdata";
+        rgssVersion = 1;
+    }
     
     try {
         game.title = Encoding::convertString(game.title);

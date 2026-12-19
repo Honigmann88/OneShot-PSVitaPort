@@ -1578,6 +1578,19 @@ DEF_GRA_PROP_B(Frameskip)
 DEF_GRA_PROP_B(FixedAspectRatio)
 DEF_GRA_PROP_I(SmoothScaling)
 DEF_GRA_PROP_B(IntegerScaling)
+
+RB_METHOD(graphicsGetSmooth) {
+    RB_UNUSED_PARAM;
+    return rb_bool_new(shState->graphics().getSmoothScaling() != 0);
+}
+
+RB_METHOD(graphicsSetSmooth) {
+    RB_UNUSED_PARAM;
+    bool value;
+    rb_get_args(argc, argv, "b", &value RB_ARG_END);
+    shState->graphics().setSmoothScaling(value ? 1 : 0);
+    return rb_bool_new(value);
+}
 DEF_GRA_PROP_B(LastMileScaling)
 DEF_GRA_PROP_B(Threadsafe)
 
@@ -1714,6 +1727,8 @@ void graphicsBindingInit()
     INIT_GRA_PROP_BIND( Frameskip,        "frameskip"          );
     INIT_GRA_PROP_BIND( FixedAspectRatio, "fixed_aspect_ratio" );
     INIT_GRA_PROP_BIND( SmoothScaling,    "smooth_scaling"     );
+    _rb_define_module_function(module, "smooth", graphicsGetSmooth);
+    _rb_define_module_function(module, "smooth=", graphicsSetSmooth);
     INIT_GRA_PROP_BIND( IntegerScaling,   "integer_scaling"    );
     INIT_GRA_PROP_BIND( LastMileScaling,  "last_mile_scaling"  );
     INIT_GRA_PROP_BIND( Threadsafe,       "thread_safe"        );

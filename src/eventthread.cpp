@@ -894,8 +894,12 @@ void EventThread::resetInputStates()
 
 void EventThread::setFullscreen(SDL_Window *win, bool mode)
 {
+#ifndef __vita__
     SDL_SetWindowFullscreen
     (win, mode ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+#else
+    (void)win;
+#endif
     fullscreen = mode;
 }
 

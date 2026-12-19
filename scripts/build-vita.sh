@@ -48,9 +48,9 @@ OVERLAY="$WS/build/ws-paths.ini"
 mkdir -p "$(dirname "$OVERLAY")"
 cat > "$OVERLAY" <<EOF2
 [built-in options]
-c_args = ['-marm', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-O3', '-D__linux__', '-D__vita__', '-D__psp2__']
+c_args = ['-marm', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-O3', '-D__linux__', '-D__vita__', '-D__psp2__', '-ffile-prefix-map=$VITASDK=/opt/vitasdk']
 c_link_args = ['-Wl,-q', '-L$PREFIX/lib']
-cpp_args = ['-marm', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-O3', '-D__linux__', '-D__vita__', '-D__psp2__']
+cpp_args = ['-marm', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-O3', '-D__linux__', '-D__vita__', '-D__psp2__', '-I$WS/release-network/prefix/include', '-ffile-prefix-map=$VITASDK=/opt/vitasdk']
 cpp_link_args = ['-Wl,-q', '-Wl,--allow-multiple-definition', '-L$PREFIX/lib']
 EOF2
 

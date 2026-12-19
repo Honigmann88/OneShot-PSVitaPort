@@ -547,10 +547,15 @@ int rb_get_args(int argc, VALUE *argv, const char *format, ...) {
           break;
 
         VALUE *str = va_arg(ap, VALUE *);
-        VALUE tmp = *arg;
+        VALUE tmp = *arg++;
 
-        if (!RB_TYPE_P(tmp, RUBY_T_STRING))
-          rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+        if (!RB_TYPE_P(tmp, RUBY_T_STRING)) {
+          VALUE conv = rb_check_string_type(tmp);
+          if (NIL_P(conv))
+            rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+          tmp = conv;
+          argv[argI] = tmp;
+        }
 
         *str = tmp;
         ++argI;
@@ -565,10 +570,15 @@ int rb_get_args(int argc, VALUE *argv, const char *format, ...) {
         const char **s = va_arg(ap, const char **);
         int *len = va_arg(ap, int *);
 
-        VALUE tmp = *arg;
+        VALUE tmp = *arg++;
 
-        if (!RB_TYPE_P(tmp, RUBY_T_STRING))
-          rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+        if (!RB_TYPE_P(tmp, RUBY_T_STRING)) {
+          VALUE conv = rb_check_string_type(tmp);
+          if (NIL_P(conv))
+            rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+          tmp = conv;
+          argv[argI] = tmp;
+        }
 
         *s = RSTRING_PTR(tmp);
         *len = RSTRING_LEN(tmp);
@@ -585,8 +595,13 @@ int rb_get_args(int argc, VALUE *argv, const char *format, ...) {
 
         VALUE tmp = *arg++;
 
-        if (!RB_TYPE_P(tmp, RUBY_T_STRING))
-          rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+        if (!RB_TYPE_P(tmp, RUBY_T_STRING)) {
+          VALUE conv = rb_check_string_type(tmp);
+          if (NIL_P(conv))
+            rb_raise(rb_eTypeError, "Argument %d: Expected string", argI);
+          tmp = conv;
+          argv[argI] = tmp;
+        }
 
         *s = RSTRING_PTR(tmp);
         ++argI;

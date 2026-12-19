@@ -152,6 +152,31 @@ RB_METHOD_GUARD(audio_bgmSetVolume)
 }
 RB_METHOD_GUARD_END
 
+RB_METHOD_GUARD(audio_bgmSetVolumeProp)
+{
+    RB_UNUSED_PARAM;
+    int volume;
+    rb_get_args(argc, argv, "i", &volume RB_ARG_END);
+    shState->audio().bgmSetVolume(volume, -127);
+    return rb_fix_new(volume);
+}
+RB_METHOD_GUARD_END
+
+RB_METHOD(audio_sfxGetVolume)
+{
+    RB_UNUSED_PARAM;
+    return rb_fix_new(shState->audio().sfxGetVolume());
+}
+
+RB_METHOD(audio_sfxSetVolume)
+{
+    RB_UNUSED_PARAM;
+    int volume;
+    rb_get_args(argc, argv, "i", &volume RB_ARG_END);
+    shState->audio().sfxSetVolume(volume);
+    return rb_fix_new(volume);
+}
+
 DEF_PLAY_STOP_POS( bgs )
 
 DEF_PLAY_STOP( me )
@@ -213,7 +238,10 @@ audioBindingInit()
 
 	BIND_PLAY_STOP_FADE( bgm );
     _rb_define_module_function(module, "bgm_volume", audio_bgmGetVolume);
+    _rb_define_module_function(module, "bgm_volume=", audio_bgmSetVolumeProp);
     _rb_define_module_function(module, "bgm_set_volume", audio_bgmSetVolume);
+    _rb_define_module_function(module, "sfx_volume", audio_sfxGetVolume);
+    _rb_define_module_function(module, "sfx_volume=", audio_sfxSetVolume);
 	BIND_PLAY_STOP_FADE( bgs );
 	BIND_PLAY_STOP_FADE( me  );
 
