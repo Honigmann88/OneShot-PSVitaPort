@@ -7,6 +7,7 @@
 #include <ruby/thread.h>
 #include <sys/stat.h>
 #include <zlib.h>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -31,8 +32,6 @@ namespace {
 
 std::string s_yesText("Yes");
 std::string s_noText("No");
-std::string s_journalPage;
-std::string s_journalLang("en");
 bool s_obscuredCleared = false;
 bool s_allowExit = true;
 bool s_exiting = false;
@@ -41,12 +40,39 @@ std::mutex s_wallpaperMutex;
 OneshotWallpaperState s_wallpaperState;
 bool s_wallpaperLoaded = false;
 
+std::mutex s_journalMutex;
+OneshotJournalState s_journalState{"", "en", "", 0};
+bool s_journalLoaded = false;
+bool s_journalLangPersisted = false;
+std::atomic<bool> s_journalOverlayOpen{false};
+std::atomic<bool> s_journalCloseRequested{false};
+
 const char *wallpaperStateFilePath() {
 #ifdef __vita__
     return "ux0:/data/hardrpg/oneshot_save/wallpaper_state.txt";
 #else
     return "wallpaper_state.txt";
 #endif
+}
+
+const char *journalStateFilePath() {
+#ifdef __vita__
+    return "ux0:/data/hardrpg/oneshot_save/journal_state.txt";
+#else
+    return "journal_state.txt";
+#endif
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char &ch : s)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+std::string toUpperAscii(std::string s) {
+    for (char &ch : s)
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
 }
 
 bool isRegularFilePath(const std::string &path) {
@@ -174,6 +200,176 @@ void loadWallpaperStateLocked() {
     } else {
         s_wallpaperState = OneshotWallpaperState{};
     }
+}
+
+std::string resolveJournalImagePath(const std::string &rawName, const std::string &rawLang) {
+    if (rawName.empty())
+        return "";
+
+    std::string name = rawName;
+    for (char &ch : name) {
+        if (ch == '\\')
+            ch = '/';
+    }
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front())))
+        name.erase(name.begin());
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back())))
+        name.pop_back();
+    if (name.empty())
+        return "";
+
+    std::string lang = rawLang;
+    while (!lang.empty() && std::isspace(static_cast<unsigned char>(lang.front())))
+        lang.erase(lang.begin());
+    while (!lang.empty() && std::isspace(static_cast<unsigned char>(lang.back())))
+        lang.pop_back();
+
+    std::vector<std::string> langDirs;
+    auto addLangDir = [&](const std::string &cand) {
+        if (cand.empty())
+            return;
+        const std::string low = toLowerAscii(cand);
+        if (low == "en" || low == "en_us")
+            return;
+        for (const auto &existing : langDirs) {
+            if (existing == cand)
+                return;
+        }
+        langDirs.push_back(cand);
+    };
+    if (!lang.empty()) {
+        addLangDir(toLowerAscii(lang));
+        addLangDir(lang);
+        addLangDir(toUpperAscii(lang));
+        const size_t us = lang.find('_');
+        if (us != std::string::npos && us > 0)
+            addLangDir(toLowerAscii(lang.substr(0, us)));
+    }
+
+    std::string gameFolder;
+    if (shState) {
+        gameFolder = shState->config().gameFolder;
+        while (!gameFolder.empty() && (gameFolder.back() == '/' || gameFolder.back() == '\\'))
+            gameFolder.pop_back();
+    }
+
+    std::vector<std::string> dirs;
+    if (!gameFolder.empty()) {
+        dirs.push_back(gameFolder + "/Graphics/Journal/");
+        dirs.push_back(gameFolder + "/Journal/");
+    }
+    dirs.push_back("Graphics/Journal/");
+    dirs.push_back("Journal/");
+
+    auto tryBaseInDir = [&](const std::string &dir, const std::string &base, std::string &out) -> bool {
+        const std::string bmp = dir + base + ".bmp";
+        if (isRegularFilePath(bmp)) {
+            out = bmp;
+            return true;
+        }
+        const std::string png = dir + base + ".png";
+        if (isRegularFilePath(png)) {
+            out = png;
+            return true;
+        }
+        if (base.find('.') != std::string::npos) {
+            const std::string exact = dir + base;
+            if (isRegularFilePath(exact)) {
+                out = exact;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::string found;
+    // Match oneshot-ref journal.c lookup: Graphics/Journal/<lang>/<name>.bmp
+    // then fall back to root Graphics/Journal/<name>.bmp (with .png fallback).
+    for (const std::string &dir : dirs) {
+        for (const std::string &ld : langDirs) {
+            if (tryBaseInDir(dir + ld + "/", name, found))
+                return found;
+        }
+        if (tryBaseInDir(dir, name, found))
+            return found;
+    }
+
+    // Fallback if caller passed "name_lang" directly.
+    const size_t us = name.find('_');
+    if (us != std::string::npos && us > 0 && us + 1 < name.size()) {
+        const std::string basePart = name.substr(0, us);
+        const std::string langPart = name.substr(us + 1);
+        const std::string langPartLow = toLowerAscii(langPart);
+        for (const std::string &dir : dirs) {
+            if (langPartLow != "en" && langPartLow != "en_us") {
+                if (tryBaseInDir(dir + langPartLow + "/", basePart, found))
+                    return found;
+                if (langPart != langPartLow && tryBaseInDir(dir + langPart + "/", basePart, found))
+                    return found;
+            }
+            if (tryBaseInDir(dir, basePart, found))
+                return found;
+        }
+    }
+
+    if (!gameFolder.empty())
+        return gameFolder + "/Graphics/Journal/" + name + ".bmp";
+    return "Graphics/Journal/" + name + ".bmp";
+}
+
+void saveJournalStateLocked() {
+#ifdef __vita__
+    sceIoMkdir("ux0:/data/hardrpg", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/oneshot_save", 0777);
+#endif
+    FILE *fp = std::fopen(journalStateFilePath(), "wb");
+    if (!fp)
+        return;
+    std::fprintf(fp, "name=%s\nlang=%s\npath=%s\n",
+                 s_journalState.name.c_str(),
+                 s_journalState.lang.c_str(),
+                 s_journalState.imagePath.c_str());
+    std::fclose(fp);
+}
+
+void loadJournalStateLocked() {
+    s_journalLoaded = true;
+    s_journalLangPersisted = false;
+    FILE *fp = std::fopen(journalStateFilePath(), "rb");
+    if (!fp)
+        return;
+
+    OneshotJournalState loaded;
+    loaded.lang = "en";
+    char buf[1024];
+    while (std::fgets(buf, sizeof(buf), fp)) {
+        std::string line(buf);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            line.pop_back();
+        if (line.rfind("name=", 0) == 0) {
+            loaded.name = line.substr(5);
+        } else if (line.rfind("lang=", 0) == 0) {
+            std::string l = line.substr(5);
+            if (!l.empty()) {
+                loaded.lang = std::move(l);
+                s_journalLangPersisted = true;
+            }
+        } else if (line.rfind("path=", 0) == 0) {
+            loaded.imagePath = line.substr(5);
+        }
+    }
+    std::fclose(fp);
+
+    if (!loaded.name.empty()) {
+        if (!isRegularFilePath(loaded.imagePath)) {
+            loaded.imagePath = resolveJournalImagePath(loaded.name, loaded.lang);
+        }
+        loaded.revision = s_journalState.revision + 1;
+    } else {
+        loaded.imagePath.clear();
+        loaded.revision = s_journalState.revision;
+    }
+    s_journalState = std::move(loaded);
 }
 
 enum OneshotMsgType {
@@ -424,25 +620,88 @@ RB_METHOD(wallpaperReset) {
 
 // ---------------------------------------------------------------- Journal
 
+OneshotJournalState oneshotGetJournalState() {
+    std::lock_guard<std::mutex> lock(s_journalMutex);
+    if (!s_journalLoaded)
+        loadJournalStateLocked();
+    return s_journalState;
+}
+
+bool oneshotIsJournalOverlayOpen() {
+    return s_journalOverlayOpen.load(std::memory_order_acquire);
+}
+
+void oneshotSetJournalOverlayOpen(bool open) {
+    s_journalOverlayOpen.store(open, std::memory_order_release);
+}
+
+bool oneshotConsumeJournalCloseRequest() {
+    return s_journalCloseRequested.exchange(false, std::memory_order_acq_rel);
+}
+
 RB_METHOD(journalSet) {
     RB_UNUSED_PARAM;
     const char *name;
     rb_get_args(argc, argv, "z", &name RB_ARG_END);
-    s_journalPage = name;
-    Debug() << "[OneShot] Journal.set page=" << s_journalPage;
+    const std::string nameStr = name ? name : "";
+    std::string resolvedPath;
+    std::string langCopy;
+    {
+        std::lock_guard<std::mutex> lock(s_journalMutex);
+        if (!s_journalLoaded)
+            loadJournalStateLocked();
+        langCopy = s_journalState.lang;
+        if (nameStr.empty()) {
+            // Empty string is oneshot-ref's signifier to close the journal.
+            s_journalCloseRequested.store(true, std::memory_order_release);
+            s_journalOverlayOpen.store(false, std::memory_order_release);
+            if (!s_exiting) {
+                s_journalState.name.clear();
+                s_journalState.imagePath.clear();
+                ++s_journalState.revision;
+                saveJournalStateLocked();
+            }
+        } else {
+            s_journalCloseRequested.store(false, std::memory_order_release);
+            resolvedPath = resolveJournalImagePath(nameStr, s_journalState.lang);
+            s_journalState.name = nameStr;
+            s_journalState.imagePath = resolvedPath;
+            ++s_journalState.revision;
+            saveJournalStateLocked();
+        }
+    }
+    Debug() << "[OneShot] Journal.set name=" << nameStr
+            << " lang=" << langCopy
+            << " path=" << resolvedPath;
     return Qnil;
 }
 
 RB_METHOD(journalActive) {
     RB_UNUSED_PARAM;
-    return Qfalse;
+    return rb_bool_new(oneshotIsJournalOverlayOpen());
 }
 
 RB_METHOD(journalSetLang) {
     RB_UNUSED_PARAM;
     const char *lang;
     rb_get_args(argc, argv, "z", &lang RB_ARG_END);
-    s_journalLang = lang;
+    const std::string langStr = (lang && lang[0]) ? std::string(lang) : std::string("en");
+    std::string resolvedPath;
+    {
+        std::lock_guard<std::mutex> lock(s_journalMutex);
+        if (!s_journalLoaded)
+            loadJournalStateLocked();
+        s_journalState.lang = langStr;
+        s_journalLangPersisted = true;
+        if (!s_journalState.name.empty()) {
+            resolvedPath = resolveJournalImagePath(s_journalState.name, s_journalState.lang);
+            s_journalState.imagePath = resolvedPath;
+            ++s_journalState.revision;
+            saveJournalStateLocked();
+        }
+    }
+    Debug() << "[OneShot] Journal.setLang lang=" << langStr
+            << " path=" << resolvedPath;
     return Qnil;
 }
 
@@ -550,6 +809,20 @@ void oneshotBindingInit() {
 
     userName = vitaSystemUserName();
     langCode = vitaSystemLanguage();
+
+    s_journalOverlayOpen.store(false, std::memory_order_release);
+    s_journalCloseRequested.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(s_journalMutex);
+        loadJournalStateLocked();
+        if (!s_journalLangPersisted) {
+            s_journalState.lang = langCode;
+            if (!s_journalState.name.empty()) {
+                s_journalState.imagePath = resolveJournalImagePath(s_journalState.name, s_journalState.lang);
+                ++s_journalState.revision;
+            }
+        }
+    }
 
     struct stat st;
     const bool isOneShot = (stat("Data/xScripts.rxdata", &st) == 0 && S_ISREG(st.st_mode));

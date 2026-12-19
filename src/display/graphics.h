@@ -142,4 +142,15 @@ struct OneshotWallpaperState {
 };
 OneshotWallpaperState oneshotGetWallpaperState();
 
+struct OneshotJournalState {
+    std::string name;
+    std::string lang;
+    std::string imagePath;
+    uint32_t revision = 0;
+};
+OneshotJournalState oneshotGetJournalState();
+bool oneshotIsJournalOverlayOpen();
+void oneshotSetJournalOverlayOpen(bool open);
+bool oneshotConsumeJournalCloseRequest();
+
 #endif // GRAPHICS_H

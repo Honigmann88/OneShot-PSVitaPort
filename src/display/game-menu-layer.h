@@ -523,6 +523,16 @@ public:
         end();
     }
 
+    // Non-blocking floating OneShot Journal / Clover overlay rendered strictly
+    // on the main/render thread with adjustable opacity (no fullscreen dim/blur).
+    void drawOneshotJournal(const hardrpg::Image &image, float x, float y,
+                            float opacity, float radius, int winW, int winH) {
+        if (image.empty() || !begin(winW, winH))
+            return;
+        quad(x, y, float(image.width), float(image.height), 1.f, 1.f, 1.f, opacity, radius, &image);
+        end();
+    }
+
     // Before the game is drawn to the screen while the menu is open: the
     // whole frame at a quarter size, stretched back when the menu is drawn.
     void prepareMenuGlass(GLuint game, const IntRect &gameRect) {

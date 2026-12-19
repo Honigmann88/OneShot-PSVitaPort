@@ -1664,6 +1664,37 @@ struct GraphicsPrivate {
     int oneshotDocsOrigW = 0, oneshotDocsOrigH = 0;
     std::string oneshotDocsError;
     OneshotWallpaperState oneshotDocsWp;
+    bool oneshotJournalComboHeld = false;
+    bool oneshotJournalUpHeld = false;
+    bool oneshotJournalDownHeld = false;
+    bool oneshotJournalOpen = false;
+    bool oneshotJournalPosInit = false;
+    float oneshotJournalX = 0.f;
+    float oneshotJournalY = 0.f;
+    int oneshotJournalLastW = 0;
+    int oneshotJournalLastH = 0;
+    int oneshotJournalOpacityIdx = 1; // 0=40%, 1=75%, 2=100%
+    uint64_t oneshotJournalLastMoveMs = 0;
+    bool oneshotJournalDragging = false;
+    float oneshotJournalDragOffX = 0.f;
+    float oneshotJournalDragOffY = 0.f;
+    uint32_t oneshotJournalLoadedRev = 0;
+    bool oneshotJournalStateSynced = false;
+    OneshotJournalState oneshotJournalState;
+    hardrpg::Image oneshotJournalImage;
+    std::string oneshotJournalError;
+
+    static float journalOpacityFor(int idx) {
+        static constexpr float kLevels[3] = {0.40f, 0.75f, 1.00f};
+        return kLevels[std::max(0, std::min(2, idx))];
+    }
+
+    static bool hasBmpExt(const std::string &name) {
+        const size_t dot = name.rfind('.');
+        if (dot == std::string::npos)
+            return false;
+        return toLowerAscii(name.substr(dot)) == ".bmp";
+    }
 
     static std::string toLowerAscii(std::string s) {
         for (char &ch : s)
@@ -1781,7 +1812,8 @@ struct GraphicsPrivate {
     }
 
     static hardrpg::Image loadOneshotOverlayImage(const std::string &path, int maxW, int maxH,
-                                                  int &origW, int &origH) {
+                                                  int &origW, int &origH,
+                                                  bool colorKeyGreen = false) {
         origW = 0;
         origH = 0;
         hardrpg::Image img;
@@ -1803,7 +1835,9 @@ struct GraphicsPrivate {
                         const uint8_t *src = srcBase + size_t(y) * size_t(conv->pitch);
                         uint8_t *dst = img.rgba.data() + size_t(y) * size_t(w) * 4;
                         for (int x = 0; x < w; ++x, src += 4, dst += 4) {
-                            const uint8_t a = src[3];
+                            uint8_t a = src[3];
+                            if (colorKeyGreen && a == 255 && src[0] == 0 && src[1] == 255 && src[2] == 0)
+                                a = 0;
                             dst[0] = uint8_t((uint16_t(src[0]) * a + 127) / 255);
                             dst[1] = uint8_t((uint16_t(src[1]) * a + 127) / 255);
                             dst[2] = uint8_t((uint16_t(src[2]) * a + 127) / 255);
@@ -1822,6 +1856,18 @@ struct GraphicsPrivate {
             if (!img.empty()) {
                 origW = img.width;
                 origH = img.height;
+                if (colorKeyGreen) {
+                    for (size_t i = 0; i + 3 < img.rgba.size(); i += 4) {
+                        if (img.rgba[i + 3] == 255 &&
+                            img.rgba[i] == 0 && img.rgba[i + 1] == 255 && img.rgba[i + 2] == 0) {
+                            img.rgba[i] = 0;
+                            img.rgba[i + 1] = 0;
+                            img.rgba[i + 2] = 0;
+                            img.rgba[i + 3] = 0;
+                        }
+                    }
+                    img.touch();
+                }
             }
         }
         if (!img.empty() && maxW > 0 && maxH > 0 && (img.width > maxW || img.height > maxH)) {
@@ -1832,6 +1878,104 @@ struct GraphicsPrivate {
             img.touch();
         }
         return img;
+    }
+
+    void clampOneshotJournalPos(int w, int h, bool keepFullyOnScreen) {
+        if (w <= 0 || h <= 0)
+            return;
+        if (!oneshotJournalPosInit) {
+            oneshotJournalX = (960.f - float(w)) * 0.5f;
+            oneshotJournalY = (544.f - float(h)) * 0.5f;
+            oneshotJournalPosInit = true;
+        } else if (oneshotJournalLastW > 0 && oneshotJournalLastH > 0 &&
+                   (oneshotJournalLastW != w || oneshotJournalLastH != h)) {
+            const float cx = oneshotJournalX + float(oneshotJournalLastW) * 0.5f;
+            const float cy = oneshotJournalY + float(oneshotJournalLastH) * 0.5f;
+            oneshotJournalX = cx - float(w) * 0.5f;
+            oneshotJournalY = cy - float(h) * 0.5f;
+        }
+        oneshotJournalLastW = w;
+        oneshotJournalLastH = h;
+
+        if (keepFullyOnScreen) {
+            const float maxX = std::max(8.f, 952.f - float(w));
+            const float maxY = std::max(8.f, 536.f - float(h));
+            oneshotJournalX = std::max(8.f, std::min(maxX, oneshotJournalX));
+            oneshotJournalY = std::max(8.f, std::min(maxY, oneshotJournalY));
+        } else {
+            const float minVisX = std::min(float(w), std::max(96.f, float(w) * 0.5f));
+            const float minVisY = std::min(float(h), std::max(72.f, float(h) * 0.5f));
+            const float minX = minVisX - float(w);
+            const float maxX = 960.f - minVisX;
+            const float minY = minVisY - float(h);
+            const float maxY = 544.f - minVisY;
+            oneshotJournalX = std::max(minX, std::min(maxX, oneshotJournalX));
+            oneshotJournalY = std::max(minY, std::min(maxY, oneshotJournalY));
+        }
+    }
+
+    void closeOneshotJournalOverlay() {
+        oneshotJournalOpen = false;
+        oneshotSetJournalOverlayOpen(false);
+        oneshotJournalDragging = false;
+        oneshotJournalImage = {};
+        oneshotJournalError.clear();
+        oneshotJournalStateSynced = false;
+    }
+
+    void syncOneshotJournalState(bool forceReload = false) {
+        const OneshotJournalState st = oneshotGetJournalState();
+        if (!forceReload && oneshotJournalStateSynced &&
+            st.revision == oneshotJournalLoadedRev &&
+            st.name == oneshotJournalState.name &&
+            st.imagePath == oneshotJournalState.imagePath) {
+            return;
+        }
+        oneshotJournalState = st;
+        oneshotJournalLoadedRev = st.revision;
+        oneshotJournalStateSynced = true;
+        oneshotJournalImage = {};
+        oneshotJournalError.clear();
+        if (!st.name.empty()) {
+            int origW = 0, origH = 0;
+            oneshotJournalImage = loadOneshotOverlayImage(
+                st.imagePath, 560, 420, origW, origH, hasBmpExt(st.imagePath));
+            if (oneshotJournalImage.empty()) {
+                oneshotJournalError = "Image not found:\n" + st.imagePath;
+            }
+        }
+    }
+
+    const hardrpg::Image *activeOneshotJournalImage(bool &isPlaceholder) {
+        if (!oneshotJournalImage.empty()) {
+            isPlaceholder = false;
+            return &oneshotJournalImage;
+        }
+        isPlaceholder = true;
+        if (!ensureOverlayView())
+            return nullptr;
+        if (oneshotJournalState.name.empty()) {
+            return &overlayView->oneshotStatusCard(
+                "Journal: Inactive",
+                "R-Stick / Touch: Move\nL+R+Up/Down: Opacity   L+R+Square: Close");
+        }
+        return &overlayView->oneshotStatusCard(
+            "Journal: " + oneshotJournalState.name,
+            oneshotJournalError.empty() ? "Journal image unavailable" : oneshotJournalError);
+    }
+
+    void drawOneshotJournalOverlay() {
+        syncOneshotJournalState(false);
+        bool isPlaceholder = false;
+        const hardrpg::Image *img = activeOneshotJournalImage(isPlaceholder);
+        if (!img || img->empty())
+            return;
+        clampOneshotJournalPos(img->width, img->height, isPlaceholder);
+        gameMenuLayer.drawOneshotJournal(
+            *img, oneshotJournalX, oneshotJournalY,
+            journalOpacityFor(oneshotJournalOpacityIdx),
+            isPlaceholder ? 12.f : 0.f,
+            winSize.x, winSize.y);
     }
 
     void drawOneshotDocsOverlay() {
@@ -2067,6 +2211,7 @@ struct GraphicsPrivate {
         keyboardEpoch = epoch;
         if (menuIconPressed || threadData->ethread->takeGameMenuRequest()) {
             menuIconPressed = false;
+            oneshotJournalDragging = false;
             floatingDock.collapse();
             if (dockHoldsTouch) {
                 dockHoldsTouch = false;
@@ -2080,16 +2225,28 @@ struct GraphicsPrivate {
             return;
         }
 
-        /* OneShot: Docs & Wallpaper overlay (L + R + Triangle; never conflicts
-         * with L + R + Start or L + R + Select). */
+        if (oneshotConsumeJournalCloseRequest() && oneshotJournalOpen) {
+            closeOneshotJournalOverlay();
+        }
+
+        /* OneShot overlays:
+         * - L + R + Triangle: modal Docs & Wallpaper browser (Phase 3A)
+         * - L + R + Square: non-blocking movable Journal / Clover overlay (Phase 3B)
+         * - L + R + Up / Down (while Journal open): opacity 40% / 75% / 100%
+         * - Right Analog Stick (while Journal open): reposition smoothly
+         * None conflicts with L + R + Start, L + R + Select, or Fast Forward. */
         {
             SceCtrlData comboPad = {};
-            const bool lrtDown = (sceCtrlPeekBufferPositive(0, &comboPad, 1) > 0) &&
-                                 ((comboPad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ==
+            const bool havePad = (sceCtrlPeekBufferPositive(0, &comboPad, 1) > 0);
+            const uint32_t btns = havePad ? comboPad.buttons : 0;
+
+            const bool lrtDown = havePad &&
+                                 ((btns & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ==
                                   (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) &&
-                                 !(comboPad.buttons & (SCE_CTRL_START | SCE_CTRL_SELECT));
+                                 !(btns & (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_SQUARE));
             if (lrtDown && !oneshotDocsComboHeld) {
                 oneshotDocsComboHeld = true;
+                oneshotJournalDragging = false;
                 floatingDock.collapse();
                 if (dockHoldsTouch) {
                     dockHoldsTouch = false;
@@ -2103,6 +2260,76 @@ struct GraphicsPrivate {
                 return;
             } else if (!lrtDown) {
                 oneshotDocsComboHeld = false;
+            }
+
+            const bool lrsDown = havePad &&
+                                 ((btns & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SQUARE)) ==
+                                  (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SQUARE)) &&
+                                 !(btns & (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_TRIANGLE));
+            if (lrsDown && !oneshotJournalComboHeld) {
+                oneshotJournalComboHeld = true;
+                if (oneshotJournalOpen) {
+                    closeOneshotJournalOverlay();
+                } else {
+                    oneshotJournalOpen = true;
+                    oneshotSetJournalOverlayOpen(true);
+                    oneshotJournalLastMoveMs = overlayClockMs();
+                    syncOneshotJournalState(true);
+                }
+            } else if (!lrsDown) {
+                oneshotJournalComboHeld = false;
+            }
+
+            if (oneshotJournalOpen) {
+                syncOneshotJournalState(false);
+
+                const bool lrOnly = havePad &&
+                                    ((btns & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) ==
+                                     (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) &&
+                                    !(btns & (SCE_CTRL_START | SCE_CTRL_SELECT |
+                                              SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE));
+                const bool lrUp = lrOnly && ((btns & SCE_CTRL_UP) != 0);
+                const bool lrDown = lrOnly && ((btns & SCE_CTRL_DOWN) != 0);
+                if (lrUp && !oneshotJournalUpHeld) {
+                    oneshotJournalOpacityIdx = std::min(2, oneshotJournalOpacityIdx + 1);
+                }
+                if (lrDown && !oneshotJournalDownHeld) {
+                    oneshotJournalOpacityIdx = std::max(0, oneshotJournalOpacityIdx - 1);
+                }
+                oneshotJournalUpHeld = lrUp;
+                oneshotJournalDownHeld = lrDown;
+
+                const uint64_t moveNowMs = overlayClockMs();
+                const float dt = oneshotJournalLastMoveMs > 0
+                                     ? std::min(0.05f, float(moveNowMs - oneshotJournalLastMoveMs) * 0.001f)
+                                     : 0.016f;
+                oneshotJournalLastMoveMs = moveNowMs;
+
+                if (havePad && !oneshotJournalDragging) {
+                    constexpr int kDeadzone = 24;
+                    const int dx = int(comboPad.rx) - 128;
+                    const int dy = int(comboPad.ry) - 128;
+                    float nx = 0.f, ny = 0.f;
+                    if (std::abs(dx) > kDeadzone)
+                        nx = float(dx - (dx > 0 ? kDeadzone : -kDeadzone)) / float(127 - kDeadzone);
+                    if (std::abs(dy) > kDeadzone)
+                        ny = float(dy - (dy > 0 ? kDeadzone : -kDeadzone)) / float(127 - kDeadzone);
+                    if (nx != 0.f || ny != 0.f) {
+                        bool isPlaceholder = false;
+                        const hardrpg::Image *jImg = activeOneshotJournalImage(isPlaceholder);
+                        if (jImg && !jImg->empty()) {
+                            clampOneshotJournalPos(jImg->width, jImg->height, isPlaceholder);
+                            constexpr float kStickSpeed = 420.f;
+                            oneshotJournalX += nx * kStickSpeed * dt;
+                            oneshotJournalY += ny * kStickSpeed * dt;
+                            clampOneshotJournalPos(jImg->width, jImg->height, isPlaceholder);
+                        }
+                    }
+                }
+            } else {
+                oneshotJournalUpHeld = false;
+                oneshotJournalDownHeld = false;
+                oneshotJournalDragging = false;
             }
         }
 
@@ -2173,6 +2400,33 @@ struct GraphicsPrivate {
             if (gameKeyboard.takeMenuRequest())
                 menuIconPressed = true;
             return;
+        }
+        if (oneshotJournalOpen && !dockHoldsTouch) {
+            bool isPlaceholder = false;
+            const hardrpg::Image *jImg = activeOneshotJournalImage(isPlaceholder);
+            if (jImg && !jImg->empty()) {
+                clampOneshotJournalPos(jImg->width, jImg->height, isPlaceholder);
+                if (oneshotJournalDragging) {
+                    if (down) {
+                        oneshotJournalX = float(tx) - oneshotJournalDragOffX;
+                        oneshotJournalY = float(ty) - oneshotJournalDragOffY;
+                        clampOneshotJournalPos(jImg->width, jImg->height, isPlaceholder);
+                    } else {
+                        oneshotJournalDragging = false;
+                    }
+                    return;
+                }
+                if (began &&
+                    float(tx) >= oneshotJournalX && float(tx) <= oneshotJournalX + float(jImg->width) &&
+                    float(ty) >= oneshotJournalY && float(ty) <= oneshotJournalY + float(jImg->height)) {
+                    oneshotJournalDragging = true;
+                    oneshotJournalDragOffX = float(tx) - oneshotJournalX;
+                    oneshotJournalDragOffY = float(ty) - oneshotJournalY;
+                    return;
+                }
+            } else {
+                oneshotJournalDragging = false;
+            }
         }
         if (useDock) {
             const auto act = floatingDock.step(down, tx, ty, nowMs);
@@ -2671,6 +2925,8 @@ struct GraphicsPrivate {
         if (gameMenu.isOpen() && gameMenuView)
             gameMenuLayer.draw(*gameMenuView, winSize.x, winSize.y);
         else if (playingGame() && !oneshotDocsOpen) {
+            if (oneshotJournalOpen && !oneshotDialogOpen)
+                drawOneshotJournalOverlay();
             if (gameKeyboard.visible() && overlayView) {
                 const hardrpg::Image *preview = nullptr;
                 const int lit = gameKeyboard.litIndex();
@@ -2866,8 +3122,14 @@ struct GraphicsPrivate {
             l = pad.buttons & SCE_CTRL_LTRIGGER;
             r = pad.buttons & SCE_CTRL_RTRIGGER;
             /* L+R+Select returns to the launcher, L+R+Start opens the menu,
-             * and L+R+Triangle opens Docs & Wallpaper: none switches fast forward. */
-            select = pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_TRIANGLE);
+             * L+R+Triangle opens Docs & Wallpaper, L+R+Square toggles Journal,
+             * and L+R+Up/Down adjusts Journal opacity: none switches fast forward. */
+            uint32_t chordMask = SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE;
+#ifdef MKXPZ_PROTO_LAUNCHER
+            if (oneshotJournalOpen)
+                chordMask |= SCE_CTRL_UP | SCE_CTRL_DOWN;
+#endif
+            select = pad.buttons & chordMask;
         }
         const bool mapped = vitaFastForwardHeld();
 #else
@@ -3476,6 +3738,7 @@ Graphics::Graphics(RGSSThreadData *data) {
 
 Graphics::~Graphics() {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    oneshotSetJournalOverlayOpen(false);
     vitaSetKeyboardOverlay({}, false);
 #endif
     delete p;
