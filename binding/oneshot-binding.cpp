@@ -7,8 +7,10 @@
 #include <ruby/thread.h>
 #include <sys/stat.h>
 #include <zlib.h>
+#include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,7 +34,11 @@ namespace {
 
 std::string s_yesText("Yes");
 std::string s_noText("No");
-bool s_obscuredCleared = false;
+std::mutex s_obscuredMutex;
+std::vector<uint8_t> s_obscuredMap(static_cast<size_t>(ONESHOT_OBSCURED_W) * ONESHOT_OBSCURED_H, 255);
+size_t s_obscuredRemaining = static_cast<size_t>(ONESHOT_OBSCURED_W) * ONESHOT_OBSCURED_H;
+std::atomic<bool> s_obscuredCleared{false};
+std::atomic<uint64_t> s_obscuredVersion{1};
 bool s_allowExit = true;
 bool s_exiting = false;
 
@@ -532,13 +538,13 @@ RB_METHOD(oneshotTextInput) {
 
 RB_METHOD(oneshotResetObscured) {
     RB_UNUSED_PARAM;
-    s_obscuredCleared = false;
+    oneshotResetObscuredBuffer();
     return Qnil;
 }
 
 RB_METHOD(oneshotObscuredCleared) {
     RB_UNUSED_PARAM;
-    return rb_bool_new(s_obscuredCleared);
+    return rb_bool_new(oneshotObscuredCleared());
 }
 
 RB_METHOD(oneshotAllowExit) {
@@ -559,7 +565,8 @@ RB_METHOD(oneshotExiting) {
 
 RB_METHOD(oneshotShake) {
     RB_UNUSED_PARAM;
-    Debug() << "[OneShot] shake (stub)";
+    if (shState)
+        shState->graphics().runOneshotShake();
     return Qnil;
 }
 
@@ -572,6 +579,120 @@ RB_METHOD(oneshotCRC32) {
                   reinterpret_cast<const Bytef *>(RSTRING_PTR(str)),
                   static_cast<uInt>(RSTRING_LEN(str)));
     return UINT2NUM(static_cast<uint32_t>(crc));
+}
+
+// ---------------------------------------------------------------- Obscured
+
+void oneshotResetObscuredBuffer() {
+    std::lock_guard<std::mutex> lock(s_obscuredMutex);
+    const size_t total = static_cast<size_t>(ONESHOT_OBSCURED_W) * ONESHOT_OBSCURED_H;
+    s_obscuredMap.assign(total, 255);
+    s_obscuredRemaining = total;
+    s_obscuredCleared.store(false, std::memory_order_release);
+    s_obscuredVersion.fetch_add(1, std::memory_order_release);
+}
+
+bool oneshotObscuredCleared() {
+    return s_obscuredCleared.load(std::memory_order_acquire);
+}
+
+uint64_t oneshotObscuredVersion() {
+    return s_obscuredVersion.load(std::memory_order_acquire);
+}
+
+uint64_t oneshotCopyObscuredMap(std::vector<uint8_t> &out) {
+    std::lock_guard<std::mutex> lock(s_obscuredMutex);
+    const size_t total = static_cast<size_t>(ONESHOT_OBSCURED_W) * ONESHOT_OBSCURED_H;
+    if (s_obscuredMap.size() != total) {
+        s_obscuredMap.assign(total, 255);
+        s_obscuredRemaining = total;
+        s_obscuredCleared.store(false, std::memory_order_release);
+    }
+    out = s_obscuredMap;
+    return s_obscuredVersion.load(std::memory_order_acquire);
+}
+
+void oneshotUpdateObscuredForFrameRect(float frameLeft, float frameTop,
+                                       float frameW, float frameH,
+                                       int screenW, int screenH) {
+    if (frameW <= 0.f || frameH <= 0.f || screenW <= 0 || screenH <= 0)
+        return;
+
+    const float frameRight = frameLeft + frameW;
+    const float frameBottom = frameTop + frameH;
+
+    // Fast path: entire game frame is inside the Vita screen bounds.
+    if (frameLeft >= 0.f && frameTop >= 0.f &&
+        frameRight <= float(screenW) && frameBottom <= float(screenH)) {
+        return;
+    }
+
+    const float visL = std::max(0.f, frameLeft);
+    const float visT = std::max(0.f, frameTop);
+    const float visR = std::min(float(screenW), frameRight);
+    const float visB = std::min(float(screenH), frameBottom);
+
+    int gx0 = 0, gx1 = 0, gy0 = 0, gy1 = 0;
+    if (visR > visL && visB > visT) {
+        const float u0 = (visL - frameLeft) / frameW;
+        const float u1 = (visR - frameLeft) / frameW;
+        const float v0 = (visT - frameTop) / frameH;
+        const float v1 = (visB - frameTop) / frameH;
+
+        gx0 = (frameLeft >= 0.f) ? 0
+                                 : std::max(0, std::min(ONESHOT_OBSCURED_W, int(std::floor(u0 * ONESHOT_OBSCURED_W + 0.5f))));
+        gx1 = (frameRight <= float(screenW)) ? ONESHOT_OBSCURED_W
+                                             : std::max(0, std::min(ONESHOT_OBSCURED_W, int(std::floor(u1 * ONESHOT_OBSCURED_W + 0.5f))));
+        gy0 = (frameTop >= 0.f) ? 0
+                                : std::max(0, std::min(ONESHOT_OBSCURED_H, int(std::floor(v0 * ONESHOT_OBSCURED_H + 0.5f))));
+        gy1 = (frameBottom <= float(screenH)) ? ONESHOT_OBSCURED_H
+                                              : std::max(0, std::min(ONESHOT_OBSCURED_H, int(std::floor(v1 * ONESHOT_OBSCURED_H + 0.5f))));
+        if (gx0 == 0 && gx1 == ONESHOT_OBSCURED_W &&
+            gy0 == 0 && gy1 == ONESHOT_OBSCURED_H) {
+            return;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(s_obscuredMutex);
+    const size_t total = static_cast<size_t>(ONESHOT_OBSCURED_W) * ONESHOT_OBSCURED_H;
+    if (s_obscuredMap.size() != total) {
+        s_obscuredMap.assign(total, 255);
+        s_obscuredRemaining = total;
+    }
+
+    bool changed = false;
+    auto clearSpan = [&](int y, int xStart, int xEnd) {
+        if (xEnd <= xStart)
+            return;
+        uint8_t *row = s_obscuredMap.data() + static_cast<size_t>(y) * ONESHOT_OBSCURED_W;
+        for (int x = xStart; x < xEnd; ++x) {
+            if (row[x] != 0) {
+                row[x] = 0;
+                if (s_obscuredRemaining > 0)
+                    --s_obscuredRemaining;
+                changed = true;
+            }
+        }
+    };
+
+    if (gx1 <= gx0 || gy1 <= gy0) {
+        for (int y = 0; y < ONESHOT_OBSCURED_H; ++y)
+            clearSpan(y, 0, ONESHOT_OBSCURED_W);
+    } else {
+        for (int y = 0; y < gy0; ++y)
+            clearSpan(y, 0, ONESHOT_OBSCURED_W);
+        for (int y = gy0; y < gy1; ++y) {
+            clearSpan(y, 0, gx0);
+            clearSpan(y, gx1, ONESHOT_OBSCURED_W);
+        }
+        for (int y = gy1; y < ONESHOT_OBSCURED_H; ++y)
+            clearSpan(y, 0, ONESHOT_OBSCURED_W);
+    }
+
+    if (changed) {
+        s_obscuredCleared.store(s_obscuredRemaining == 0, std::memory_order_release);
+        s_obscuredVersion.fetch_add(1, std::memory_order_release);
+    }
 }
 
 // ---------------------------------------------------------------- Wallpaper
@@ -792,6 +913,7 @@ RB_METHOD(screenSet) {
 }
 
 void oneshotBindingInit() {
+    oneshotResetObscuredBuffer();
     std::string userName = "Player";
     std::string langCode = "en";
 

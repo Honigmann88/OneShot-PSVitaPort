@@ -36,6 +36,7 @@ namespace hardrpg { struct Image; }
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 class Graphics
 {
@@ -92,6 +93,8 @@ public:
     bool showOneshotDialog(int type, const std::string &title, const std::string &body,
                            const std::string &yesLabel, const std::string &noLabel);
     void cancelOneshotDialog();
+    /* OneShot: virtual window-shake visual effect (Oneshot.shake). */
+    void runOneshotShake();
 
     /* Non-standard extension */
     DECL_ATTR( Fullscreen, bool )
@@ -152,5 +155,15 @@ OneshotJournalState oneshotGetJournalState();
 bool oneshotIsJournalOverlayOpen();
 void oneshotSetJournalOverlayOpen(bool open);
 bool oneshotConsumeJournalCloseRequest();
+
+constexpr int ONESHOT_OBSCURED_W = 640;
+constexpr int ONESHOT_OBSCURED_H = 480;
+void oneshotResetObscuredBuffer();
+bool oneshotObscuredCleared();
+uint64_t oneshotObscuredVersion();
+uint64_t oneshotCopyObscuredMap(std::vector<uint8_t> &out);
+void oneshotUpdateObscuredForFrameRect(float frameLeft, float frameTop,
+                                       float frameW, float frameH,
+                                       int screenW, int screenH);
 
 #endif // GRAPHICS_H

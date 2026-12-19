@@ -526,7 +526,7 @@ const Image &View::oneshotDocsList(const std::vector<std::string> &names,
   glassEdge(cv, 0, 0, float(w), float(h), 14, 1.5f, rim);
 
   label(24, 14, "OneShot: Docs & Wallpaper", 21, {255, 255, 255}, 255, true, -1, 520);
-  const int docCount = std::max(0, total - 1);
+  const int docCount = std::max(0, total - 2);
   const std::string countText = std::to_string(docCount) + (docCount == 1 ? " document" : " documents");
   label(w - 24, 18, countText, 15, {195, 198, 215}, 240, false, 1, 220);
 
@@ -538,11 +538,12 @@ const Image &View::oneshotDocsList(const std::vector<std::string> &names,
   for (int i = clampedScroll; i < endRow; ++i) {
     const int ry = listTop + (i - clampedScroll) * (rowH + 4);
     const bool isSel = (i == selected);
+    const bool isSpecial = (i == 0 || i == 1);
     const bool isWp = (i == 0);
     if (isSel) {
       glassFill(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, accent, 215);
       glassEdge(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, 1.2f, {235, 190, 210});
-    } else if (isWp) {
+    } else if (isSpecial) {
       glassFill(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, {34, 29, 52}, 205);
       glassEdge(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, 1.0f, {130, 85, 120});
     } else {
@@ -553,9 +554,9 @@ const Image &View::oneshotDocsList(const std::vector<std::string> &names,
     const std::string rowTag = (i < int(tags.size())) ? tags[i] : "";
     const int tagRoom = 155;
     const std::array<int, 3> textCol = isSel ? std::array<int, 3>{{255, 255, 255}}
-                                             : (isWp ? std::array<int, 3>{{238, 228, 255}}
-                                                     : std::array<int, 3>{{228, 232, 242}});
-    label(rowX + 16, ry + 10, rowName, 18, textCol, 255, isSel || isWp, -1, rowW - tagRoom - 26);
+                                             : (isSpecial ? std::array<int, 3>{{238, 228, 255}}
+                                                          : std::array<int, 3>{{228, 232, 242}});
+    label(rowX + 16, ry + 10, rowName, 18, textCol, 255, isSel || isSpecial, -1, rowW - tagRoom - 26);
 
     if (!rowTag.empty()) {
       const std::array<int, 3> tagCol = isSel ? std::array<int, 3>{{255, 245, 255}}
@@ -566,7 +567,7 @@ const Image &View::oneshotDocsList(const std::vector<std::string> &names,
   }
 
   if (docCount == 0) {
-    label(w / 2, listTop + rowH + 42, "No documents found in ux0:/data/hardrpg/oneshot_docs/", 16,
+    label(w / 2, listTop + (rowH + 4) * 2 + 36, "No documents found in ux0:/data/hardrpg/oneshot_docs/", 16,
           {165, 170, 188}, 235, false, 0, w - 64);
   }
 
@@ -666,8 +667,12 @@ const Image &View::oneshotCaptionBar(const std::string &leftText, const std::str
   Canvas cv{surface, surfaceW, surfaceH};
   glassFill(cv, 0, 0, float(w), float(h), 0, {10, 11, 16}, 228);
   glassFill(cv, 0, 0, float(w), 1.5f, 0, {155, 115, 220}, 135);
-  label(20, 9, leftText, 16, {245, 246, 250}, 255, true, -1, 560);
-  label(w - 20, 10, rightText, 14, {195, 200, 218}, 245, false, 1, 360);
+  if (rightText.empty()) {
+    label(w / 2, 9, leftText, 16, {245, 246, 250}, 255, true, 0, w - 32);
+  } else {
+    label(20, 9, leftText, 16, {245, 246, 250}, 255, true, -1, 560);
+    label(w - 20, 10, rightText, 14, {195, 200, 218}, 245, false, 1, 360);
+  }
 
   endLayer();
   return oneshotCaptionLayer.image;

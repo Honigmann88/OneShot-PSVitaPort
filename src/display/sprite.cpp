@@ -24,6 +24,7 @@
 
 #include "sharedstate.h"
 #include "bitmap.h"
+#include "graphics.h"
 #include "debugwriter.h"
 #include "config.h"
 #include "etc.h"
@@ -123,6 +124,16 @@ struct SpritePrivate
     
     bool invert;
     bool obscured;
+
+    /* OneShot obscured film mask (CPU-masked bitmap, Vita-safe without extra shaders). */
+    std::unique_ptr<Bitmap> obscuredBitmap;
+    std::vector<uint8_t> obscuredSrcPixels;
+    std::vector<uint8_t> obscuredMaskBuf;
+    int obscuredSrcW = 0;
+    int obscuredSrcH = 0;
+    Bitmap *obscuredSrcBitmap = nullptr;
+    uint32_t obscuredSrcVersion = 0;
+    uint64_t obscuredAppliedVersion = 0;
     
     Scene::Geometry sceneGeo;
     
@@ -209,6 +220,128 @@ struct SpritePrivate
          * this disposal slot only on reassignment/destruction, not while that
          * list is being emitted to sprites sharing the same bitmap. */
         resetMegaBitmap();
+        resetObscuredBitmap();
+    }
+
+    void resetObscuredBitmap()
+    {
+        obscuredBitmap.reset();
+        obscuredSrcPixels.clear();
+        obscuredSrcPixels.shrink_to_fit();
+        obscuredMaskBuf.clear();
+        obscuredMaskBuf.shrink_to_fit();
+        obscuredSrcW = 0;
+        obscuredSrcH = 0;
+        obscuredSrcBitmap = nullptr;
+        obscuredSrcVersion = 0;
+        obscuredAppliedVersion = 0;
+    }
+
+    bool prepareObscuredBitmap()
+    {
+        if (!obscured || nullOrDisposed(bitmap))
+            return false;
+
+        Bitmap *src = megaBitmap ? megaBitmap.get() : bitmap;
+        const int bw = src->width();
+        const int bh = src->height();
+        if (bw <= 0 || bh <= 0)
+            return false;
+
+        const uint32_t srcVer = src->contentVersion();
+        const uint64_t maskVer = oneshotObscuredVersion();
+        if (obscuredBitmap &&
+            obscuredSrcBitmap == src &&
+            obscuredSrcW == bw && obscuredSrcH == bh &&
+            obscuredSrcVersion == srcVer &&
+            obscuredAppliedVersion == maskVer)
+        {
+            return true;
+        }
+
+        const size_t expectedBytes = (size_t)bw * (size_t)bh * 4;
+        if (obscuredSrcBitmap != src ||
+            obscuredSrcW != bw || obscuredSrcH != bh ||
+            obscuredSrcVersion != srcVer ||
+            obscuredSrcPixels.size() != expectedBytes)
+        {
+            std::vector<uint8_t> scratch;
+            const uint8_t *px = nullptr;
+            int pitch = 0;
+            if (!src->dllReadPixels(scratch, &px, &pitch) || !px)
+                return false;
+            obscuredSrcPixels.resize(expectedBytes);
+            const size_t rowBytes = (size_t)bw * 4;
+            for (int y = 0; y < bh; ++y)
+                memcpy(obscuredSrcPixels.data() + (size_t)y * rowBytes,
+                       px + (size_t)y * (size_t)pitch, rowBytes);
+            obscuredSrcBitmap = src;
+            obscuredSrcW = bw;
+            obscuredSrcH = bh;
+            obscuredSrcVersion = srcVer;
+        }
+
+        if (!obscuredBitmap || obscuredBitmap->width() != bw || obscuredBitmap->height() != bh)
+            obscuredBitmap.reset(new Bitmap(bw, bh, true));
+
+        const uint64_t copiedVer = oneshotCopyObscuredMap(obscuredMaskBuf);
+        if (obscuredMaskBuf.size() < (size_t)ONESHOT_OBSCURED_W * ONESHOT_OBSCURED_H)
+            return false;
+
+        const bool exactSize = (bw == ONESHOT_OBSCURED_W && bh == ONESHOT_OBSCURED_H);
+        const bool edited = obscuredBitmap->dllEditPixels(IntRect(0, 0, bw, bh),
+            [&](uint8_t *dstPixels, int dstPitch) {
+                for (int y = 0; y < bh; ++y)
+                {
+                    const int oy = exactSize ? y : (y * ONESHOT_OBSCURED_H) / bh;
+                    const uint32_t *srow = reinterpret_cast<const uint32_t *>(
+                        obscuredSrcPixels.data() + (size_t)y * (size_t)bw * 4);
+                    uint32_t *drow = reinterpret_cast<uint32_t *>(
+                        dstPixels + (size_t)y * (size_t)dstPitch);
+                    const uint8_t *mrow = obscuredMaskBuf.data() +
+                        (size_t)oy * ONESHOT_OBSCURED_W;
+                    if (exactSize)
+                    {
+                        for (int x = 0; x < bw; ++x)
+                        {
+                            const uint32_t px32 = srow[x];
+                            const uint8_t m = mrow[x];
+                            if (m == 255)
+                                drow[x] = px32;
+                            else if (m == 0)
+                                drow[x] = px32 & 0x00FFFFFFu;
+                            else
+                            {
+                                const uint32_t a = ((px32 >> 24) * m + 127) / 255;
+                                drow[x] = (px32 & 0x00FFFFFFu) | (a << 24);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int x = 0; x < bw; ++x)
+                        {
+                            const int ox = (x * ONESHOT_OBSCURED_W) / bw;
+                            const uint32_t px32 = srow[x];
+                            const uint8_t m = mrow[ox];
+                            if (m == 255)
+                                drow[x] = px32;
+                            else if (m == 0)
+                                drow[x] = px32 & 0x00FFFFFFu;
+                            else
+                            {
+                                const uint32_t a = ((px32 >> 24) * m + 127) / 255;
+                                drow[x] = (px32 & 0x00FFFFFFu) | (a << 24);
+                            }
+                        }
+                    }
+                }
+            });
+        if (!edited)
+            return false;
+
+        obscuredAppliedVersion = copiedVer;
+        return true;
     }
 
     void resetMegaBitmap()
@@ -795,6 +928,8 @@ struct SpritePrivate
                 updateWave();
             if (bushDirty)
                 recomputeBushDepth();
+            if (obscured)
+                prepareObscuredBitmap();
         }
     }
 };
@@ -843,7 +978,19 @@ DEF_ATTR_SIMPLE(Sprite, PatternScrollY, int, p->patternScroll.y)
 DEF_ATTR_SIMPLE(Sprite, PatternZoomX, float, p->patternZoom.x)
 DEF_ATTR_SIMPLE(Sprite, PatternZoomY, float, p->patternZoom.y)
 DEF_ATTR_SIMPLE(Sprite, Invert,      bool,    p->invert)
-DEF_ATTR_SIMPLE(Sprite, Obscured,    bool,    p->obscured)
+DEF_ATTR_RD_SIMPLE(Sprite, Obscured, bool,    p->obscured)
+
+void Sprite::setObscured(bool value)
+{
+    guardDisposed();
+    if (p->obscured == value)
+        return;
+    p->obscured = value;
+    if (!value)
+        p->resetObscuredBitmap();
+    else
+        p->obscuredAppliedVersion = 0;
+}
 
 void Sprite::setBitmap(Bitmap *bitmap)
 {
@@ -864,6 +1011,7 @@ void Sprite::setBitmap(Bitmap *bitmap)
     }
 
     p->resetMegaBitmap();
+    p->resetObscuredBitmap();
     p->bitmap = bitmap;
     vitaDiagLog("SETBITMAP", "after bitmap assignment");
 
@@ -1306,7 +1454,9 @@ void Sprite::draw()
     profile.stage(FrameProfile::DrawSprite);
     glState.blendMode.pushSet(p->blendType);
     
-    Bitmap *renderBitmap = p->megaBitmap ? p->megaBitmap.get() : p->bitmap;
+    Bitmap *renderBitmap = (p->obscured && p->obscuredBitmap)
+        ? p->obscuredBitmap.get()
+        : (p->megaBitmap ? p->megaBitmap.get() : p->bitmap);
     const bool cropDraw = scalingMethod == NearestNeighbor || scalingMethod == Bilinear;
     /* Bands draw only as plain quads; a wave makes the full texture first. */
     const bool bandDraw = cropDraw && !p->wave.active && renderBitmap->imageBandCount() > 0;

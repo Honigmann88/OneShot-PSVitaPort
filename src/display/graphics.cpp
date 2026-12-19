@@ -1648,6 +1648,7 @@ struct GraphicsPrivate {
         std::string fullPath;
         std::string tag;
         bool isWallpaper = false;
+        bool isWindowDrag = false;
         bool isImage = false;
     };
     std::vector<OneshotDocItem> oneshotDocsItems;
@@ -1683,6 +1684,17 @@ struct GraphicsPrivate {
     OneshotJournalState oneshotJournalState;
     hardrpg::Image oneshotJournalImage;
     std::string oneshotJournalError;
+    bool oneshotWindowDragActive = false;
+    bool oneshotWindowDragSnapping = false;
+    bool oneshotWindowDragWaitRelease = false;
+    bool oneshotWindowDragCircleHeld = false;
+    bool oneshotWindowDragTouchActive = false;
+    uint64_t oneshotWindowDragLastMoveMs = 0;
+    float oneshotWindowDragLastTouchX = 0.f;
+    float oneshotWindowDragLastTouchY = 0.f;
+    float oneshotWindowDragSnapStartX = 0.f;
+    float oneshotWindowDragSnapStartY = 0.f;
+    int oneshotWindowDragSnapStep = 0;
 
     static float journalOpacityFor(int idx) {
         static constexpr float kLevels[3] = {0.40f, 0.75f, 1.00f};
@@ -1766,6 +1778,13 @@ struct GraphicsPrivate {
                           ? (oneshotDocsWp.name.empty() ? "[Active]" : ("[" + oneshotDocsWp.name + "]"))
                           : "[None]";
         oneshotDocsItems.push_back(std::move(wpEntry));
+
+        OneshotDocItem dragEntry;
+        dragEntry.label = "Window Drag Mode";
+        dragEntry.isWindowDrag = true;
+        dragEntry.tag = "[Tool]";
+        oneshotDocsItems.push_back(std::move(dragEntry));
+
         for (auto &it : scanned)
             oneshotDocsItems.push_back(std::move(it));
 
@@ -2054,6 +2073,7 @@ struct GraphicsPrivate {
         if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0)
             prevButtons = pad.buttons;
         bool waitComboRelease = true;
+        bool launchWindowDrag = false;
         int holdDir = 0;
         uint64_t nextRepeatMs = 0;
         int prevStickY = 0;
@@ -2140,6 +2160,9 @@ struct GraphicsPrivate {
                                     }
                                 }
                                 oneshotDocsMode = DocsWallpaper;
+                            } else if (item.isWindowDrag) {
+                                launchWindowDrag = true;
+                                break;
                             } else if (item.isImage) {
                                 oneshotDocsViewTitle = item.label;
                                 oneshotDocsImage = loadOneshotOverlayImage(
@@ -2201,8 +2224,75 @@ struct GraphicsPrivate {
                                 (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE));
         vitaResetControls();
         vitaPadReset();
-        threadData->ethread->setGameMenuOpen(false);
+        if (launchWindowDrag && !threadData->rqTerm && !threadData->ethread->returnToLauncherRequested()) {
+            oneshotWindowDragActive = true;
+            oneshotWindowDragSnapping = false;
+            oneshotWindowDragWaitRelease = false;
+            oneshotWindowDragTouchActive = false;
+            oneshotWindowDragCircleHeld =
+                (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) && ((pad.buttons & SCE_CTRL_CIRCLE) != 0);
+            oneshotWindowDragLastMoveMs = overlayClockMs();
+            oneshotDragX = 0.f;
+            oneshotDragY = 0.f;
+            oneshotJournalDragging = false;
+            floatingDock.collapse();
+            dockHoldsTouch = false;
+            if (gameKeyboard.visible())
+                gameKeyboard.close();
+            threadData->ethread->setGameMenuOpen(true);
+            vitaSetKeyboardOverlay({}, true);
+        } else {
+            threadData->ethread->setGameMenuOpen(false);
+        }
         fpsLimiter.resetFrameAdjust();
+    }
+
+    void cancelOneshotWindowDragImmediate() {
+        const bool wasBusy = oneshotWindowDragActive || oneshotWindowDragSnapping || oneshotWindowDragWaitRelease;
+        oneshotWindowDragActive = false;
+        oneshotWindowDragSnapping = false;
+        oneshotWindowDragWaitRelease = false;
+        oneshotWindowDragCircleHeld = false;
+        oneshotWindowDragTouchActive = false;
+        oneshotDragX = 0.f;
+        oneshotDragY = 0.f;
+        if (wasBusy) {
+            vitaResetControls();
+            vitaPadReset();
+            vitaSetKeyboardOverlay(gameKeyboard.heldKeys(),
+                                   toastHoldsTouch || dockHoldsTouch || gameKeyboard.capturing());
+            threadData->ethread->setGameMenuOpen(false);
+        }
+    }
+
+    void clampOneshotWindowDrag() {
+        const float minX = -float(scOffset.x + scSize.x + 8);
+        const float maxX = float(winSize.x - scOffset.x + 8);
+        const float minY = -float(scOffset.y + scSize.y + 8);
+        const float maxY = float(winSize.y - scOffset.y + 8);
+        oneshotDragX = std::max(minX, std::min(maxX, oneshotDragX));
+        oneshotDragY = std::max(minY, std::min(maxY, oneshotDragY));
+    }
+
+    void syncOneshotWindowDragObscured() {
+        oneshotUpdateObscuredForFrameRect(
+            float(scOffset.x) + oneshotDragX,
+            float(scOffset.y) + oneshotDragY,
+            float(scSize.x), float(scSize.y),
+            winSize.x, winSize.y);
+    }
+
+    void drawOneshotWindowDragBanner() {
+        if (!ensureOverlayView())
+            return;
+        const hardrpg::Image &banner = overlayView->oneshotCaptionBar(
+            "Window Drag: Left Stick / D-Pad / Touch to slide | Circle to exit",
+            "");
+        if (banner.empty())
+            return;
+        gameMenuLayer.drawOneshotJournal(
+            banner, 0.f, 544.f - float(banner.height),
+            1.0f, 0.f, winSize.x, winSize.y);
     }
     void updateGameOverlays() {
         const unsigned epoch = vitaResumeEpoch();
@@ -2211,6 +2301,7 @@ struct GraphicsPrivate {
         keyboardEpoch = epoch;
         if (menuIconPressed || threadData->ethread->takeGameMenuRequest()) {
             menuIconPressed = false;
+            cancelOneshotWindowDragImmediate();
             oneshotJournalDragging = false;
             floatingDock.collapse();
             if (dockHoldsTouch) {
@@ -2230,7 +2321,7 @@ struct GraphicsPrivate {
         }
 
         /* OneShot overlays:
-         * - L + R + Triangle: modal Docs & Wallpaper browser (Phase 3A)
+         * - L + R + Triangle: modal Docs & Wallpaper browser (Phase 3A) + Window Drag Mode launcher (Phase 3C)
          * - L + R + Square: non-blocking movable Journal / Clover overlay (Phase 3B)
          * - L + R + Up / Down (while Journal open): opacity 40% / 75% / 100%
          * - Right Analog Stick (while Journal open): reposition smoothly
@@ -2246,6 +2337,7 @@ struct GraphicsPrivate {
                                  !(btns & (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_SQUARE));
             if (lrtDown && !oneshotDocsComboHeld) {
                 oneshotDocsComboHeld = true;
+                cancelOneshotWindowDragImmediate();
                 oneshotJournalDragging = false;
                 floatingDock.collapse();
                 if (dockHoldsTouch) {
@@ -2260,6 +2352,123 @@ struct GraphicsPrivate {
                 return;
             } else if (!lrtDown) {
                 oneshotDocsComboHeld = false;
+            }
+
+            if (oneshotWindowDragActive) {
+                vitaSetKeyboardOverlay({}, true);
+                const bool circleDown = havePad && ((btns & SCE_CTRL_CIRCLE) != 0);
+                if (circleDown && !oneshotWindowDragCircleHeld) {
+                    oneshotWindowDragCircleHeld = true;
+                    oneshotWindowDragActive = false;
+                    oneshotWindowDragTouchActive = false;
+                    oneshotWindowDragSnapStartX = oneshotDragX;
+                    oneshotWindowDragSnapStartY = oneshotDragY;
+                    oneshotWindowDragSnapStep = 0;
+                    oneshotWindowDragSnapping =
+                        (std::abs(oneshotDragX) > 0.5f || std::abs(oneshotDragY) > 0.5f);
+                    if (!oneshotWindowDragSnapping) {
+                        oneshotDragX = 0.f;
+                        oneshotDragY = 0.f;
+                        oneshotWindowDragWaitRelease = true;
+                    }
+                    return;
+                } else if (!circleDown) {
+                    oneshotWindowDragCircleHeld = false;
+                }
+
+                const uint64_t moveNowMs = overlayClockMs();
+                const float dt = oneshotWindowDragLastMoveMs > 0
+                                     ? std::max(0.001f, std::min(0.05f, float(moveNowMs - oneshotWindowDragLastMoveMs) * 0.001f))
+                                     : 0.016f;
+                oneshotWindowDragLastMoveMs = moveNowMs;
+
+                if (havePad) {
+                    constexpr int kDeadzone = 24;
+                    const int sdx = int(comboPad.lx) - 128;
+                    const int sdy = int(comboPad.ly) - 128;
+                    float stickX = 0.f, stickY = 0.f;
+                    if (std::abs(sdx) > kDeadzone)
+                        stickX = float(sdx - (sdx > 0 ? kDeadzone : -kDeadzone)) / float(127 - kDeadzone);
+                    if (std::abs(sdy) > kDeadzone)
+                        stickY = float(sdy - (sdy > 0 ? kDeadzone : -kDeadzone)) / float(127 - kDeadzone);
+
+                    float dpadX = 0.f, dpadY = 0.f;
+                    if (btns & SCE_CTRL_LEFT)  dpadX -= 1.f;
+                    if (btns & SCE_CTRL_RIGHT) dpadX += 1.f;
+                    if (btns & SCE_CTRL_UP)    dpadY -= 1.f;
+                    if (btns & SCE_CTRL_DOWN)  dpadY += 1.f;
+
+                    constexpr float kStickSpeed = 640.f;
+                    constexpr float kDpadSpeed = 520.f;
+                    if (stickX != 0.f || stickY != 0.f) {
+                        oneshotDragX += stickX * kStickSpeed * dt;
+                        oneshotDragY += stickY * kStickSpeed * dt;
+                    }
+                    if (dpadX != 0.f || dpadY != 0.f) {
+                        oneshotDragX += dpadX * kDpadSpeed * dt;
+                        oneshotDragY += dpadY * kDpadSpeed * dt;
+                    }
+                }
+
+                const auto dragSample = vitaReadControls(true, false);
+                overlayTouching = !dragSample.front.empty();
+                if (!dragSample.front.empty()) {
+                    const float tx = dragSample.front[0].x * float(winSize.x);
+                    const float ty = dragSample.front[0].y * float(winSize.y);
+                    if (oneshotWindowDragTouchActive) {
+                        oneshotDragX += (tx - oneshotWindowDragLastTouchX);
+                        oneshotDragY += (ty - oneshotWindowDragLastTouchY);
+                    }
+                    oneshotWindowDragTouchActive = true;
+                    oneshotWindowDragLastTouchX = tx;
+                    oneshotWindowDragLastTouchY = ty;
+                } else {
+                    oneshotWindowDragTouchActive = false;
+                }
+
+                clampOneshotWindowDrag();
+                syncOneshotWindowDragObscured();
+                return;
+            }
+
+            if (oneshotWindowDragSnapping) {
+                vitaSetKeyboardOverlay({}, true);
+                constexpr int kSnapFrames = 14;
+                ++oneshotWindowDragSnapStep;
+                if (oneshotWindowDragSnapStep >= kSnapFrames) {
+                    oneshotDragX = 0.f;
+                    oneshotDragY = 0.f;
+                    oneshotWindowDragSnapping = false;
+                    oneshotWindowDragWaitRelease = havePad && ((btns & SCE_CTRL_CIRCLE) != 0);
+                    if (!oneshotWindowDragWaitRelease) {
+                        vitaResetControls();
+                        vitaPadReset();
+                        vitaSetKeyboardOverlay(gameKeyboard.heldKeys(),
+                                               toastHoldsTouch || dockHoldsTouch || gameKeyboard.capturing());
+                        threadData->ethread->setGameMenuOpen(false);
+                    }
+                } else {
+                    const float inv = 1.f - float(oneshotWindowDragSnapStep) / float(kSnapFrames);
+                    const float remain = inv * inv * inv;
+                    oneshotDragX = oneshotWindowDragSnapStartX * remain;
+                    oneshotDragY = oneshotWindowDragSnapStartY * remain;
+                    syncOneshotWindowDragObscured();
+                }
+                return;
+            }
+
+            if (oneshotWindowDragWaitRelease) {
+                vitaSetKeyboardOverlay({}, true);
+                if (!havePad || ((btns & SCE_CTRL_CIRCLE) == 0)) {
+                    oneshotWindowDragWaitRelease = false;
+                    oneshotWindowDragCircleHeld = false;
+                    vitaResetControls();
+                    vitaPadReset();
+                    vitaSetKeyboardOverlay(gameKeyboard.heldKeys(),
+                                           toastHoldsTouch || dockHoldsTouch || gameKeyboard.capturing());
+                    threadData->ethread->setGameMenuOpen(false);
+                }
+                return;
             }
 
             const bool lrsDown = havePad &&
@@ -2611,6 +2820,14 @@ struct GraphicsPrivate {
     int oneshotDialogSel = 0;
     std::string oneshotDialogTitle, oneshotDialogBody, oneshotDialogYes, oneshotDialogNo;
 
+    /* OneShot virtual window offset (Phase 3C drag + Oneshot.shake). */
+    float oneshotDragX = 0.f;
+    float oneshotDragY = 0.f;
+    float oneshotShakeX = 0.f;
+    float oneshotShakeY = 0.f;
+    std::atomic<int> oneshotShakeFramesLeft{0};
+    unsigned int oneshotShakeRng = 0x5EED1234u;
+
     bool runOneshotDialogModal(int type, const std::string &title, const std::string &body,
                                const std::string &yesLabel, const std::string &noLabel) {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
@@ -2906,7 +3123,8 @@ struct GraphicsPrivate {
     void swapGLBuffer() {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
         /* Hidden while the in-game menu is open: it would show through it. */
-        if (threadData->config.performanceMetrics && !gameMenu.isOpen() && !gameKeyboard.visible() && !oneshotDocsOpen)
+        if (threadData->config.performanceMetrics && !gameMenu.isOpen() && !gameKeyboard.visible() &&
+            !oneshotDocsOpen && !oneshotWindowDragActive && !oneshotWindowDragSnapping)
             drawStats();
 #else
         if (threadData->config.performanceMetrics)
@@ -2915,7 +3133,8 @@ struct GraphicsPrivate {
                                     scSize.x, scSize.y);
 #endif
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
-        if (fastForward.active && !gameMenu.isOpen() && !oneshotDocsOpen)
+        if (fastForward.active && !gameMenu.isOpen() && !oneshotDocsOpen &&
+            !oneshotWindowDragActive && !oneshotWindowDragSnapping)
             gameMenuLayer.drawFastForward(winSize.x, winSize.y, scOffset.x);
 #else
         if (fastForward.active)
@@ -2924,7 +3143,7 @@ struct GraphicsPrivate {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
         if (gameMenu.isOpen() && gameMenuView)
             gameMenuLayer.draw(*gameMenuView, winSize.x, winSize.y);
-        else if (playingGame() && !oneshotDocsOpen) {
+        else if (playingGame() && !oneshotDocsOpen && !oneshotWindowDragActive && !oneshotWindowDragSnapping) {
             if (oneshotJournalOpen && !oneshotDialogOpen)
                 drawOneshotJournalOverlay();
             if (gameKeyboard.visible() && overlayView) {
@@ -2960,6 +3179,9 @@ struct GraphicsPrivate {
         }
         if (oneshotDocsOpen && ensureOverlayView()) {
             drawOneshotDocsOverlay();
+        }
+        if ((oneshotWindowDragActive || oneshotWindowDragSnapping) && !gameMenu.isOpen() && !oneshotDocsOpen) {
+            drawOneshotWindowDragBanner();
         }
 #endif
 #ifdef MKXPZ_VITA_DIAGNOSTICS
@@ -3076,18 +3298,22 @@ struct GraphicsPrivate {
     
     void metaBlitBufferFlippedScaled(int scaleIsSpecial) {
         metaBlitBufferFlippedScaled(scRes, scaleIsSpecial);
+        const int offX = int(std::lround(oneshotDragX + oneshotShakeX));
+        const int offY = int(std::lround(oneshotDragY + oneshotShakeY));
         GLMeta::blitRectangle(
                               IntRect(0, 0, scRes.x, scRes.y),
-                              IntRect(scOffset.x,
-                                      (scSize.y + scOffset.y),
+                              IntRect(scOffset.x + offX,
+                                      (scSize.y + scOffset.y) - offY,
                                       scSize.x,
                                       -scSize.y),
                               GLMeta::smoothFilter(scaleIsSpecial));
     }
     
     void metaBlitBufferFlippedScaled(const Vec2i &sourceSize, int scaleIsSpecial, bool forceNearestNeighbor=false) {
+        const int offX = int(std::lround(oneshotDragX + oneshotShakeX));
+        const int offY = int(std::lround(oneshotDragY + oneshotShakeY));
         GLMeta::blitRectangle(IntRect(0, 0, sourceSize.x, sourceSize.y),
-                              IntRect(scOffset.x, scSize.y+scOffset.y, scSize.x, -scSize.y),
+                              IntRect(scOffset.x + offX, (scSize.y + scOffset.y) - offY, scSize.x, -scSize.y),
                               !forceNearestNeighbor && GLMeta::smoothFilter(scaleIsSpecial));
     }
     
@@ -3124,7 +3350,8 @@ struct GraphicsPrivate {
             /* L+R+Select returns to the launcher, L+R+Start opens the menu,
              * L+R+Triangle opens Docs & Wallpaper, L+R+Square toggles Journal,
              * and L+R+Up/Down adjusts Journal opacity: none switches fast forward. */
-            uint32_t chordMask = SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE;
+            uint32_t chordMask = SCE_CTRL_SELECT | SCE_CTRL_START |
+                                 SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE;
 #ifdef MKXPZ_PROTO_LAUNCHER
             if (oneshotJournalOpen)
                 chordMask |= SCE_CTRL_UP | SCE_CTRL_DOWN;
@@ -3150,6 +3377,24 @@ struct GraphicsPrivate {
         if (skipFastForwardFrame())
             return;
         consecutiveFrameSkips = 0;
+        const int pendingShake = oneshotShakeFramesLeft.load(std::memory_order_acquire);
+        if (pendingShake > 0) {
+            const int rem = oneshotShakeFramesLeft.fetch_sub(1, std::memory_order_acq_rel);
+            if (rem > 1) {
+                const int maxOff = std::min(60, rem);
+                oneshotShakeRng = oneshotShakeRng * 1103515245u + 12345u;
+                const int rx = (int((oneshotShakeRng >> 16) & 0x7FFF) % (maxOff * 2)) - maxOff;
+                oneshotShakeRng = oneshotShakeRng * 1103515245u + 12345u;
+                const int ry = (int((oneshotShakeRng >> 16) & 0x7FFF) % (maxOff * 2)) - maxOff;
+                const float scaleX = scSize.x > 0 ? float(scSize.x) / 640.f : 1.f;
+                const float scaleY = scSize.y > 0 ? float(scSize.y) / 480.f : 1.f;
+                oneshotShakeX = float(rx) * scaleX;
+                oneshotShakeY = float(ry) * scaleY;
+            } else {
+                oneshotShakeX = 0.f;
+                oneshotShakeY = 0.f;
+            }
+        }
         FrameProfile::Scope profile(FrameProfile::ScreenBlit);
         screen.composite();
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
@@ -3198,6 +3443,8 @@ struct GraphicsPrivate {
             s42iMark("I_BLIT_SOURCE_DONE");
 #endif
             
+            glState.scissorTest.pushSet(false);
+            glState.clearColor.pushSet(Vec4(0, 0, 0, 1));
             FBO::clear();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
             s42iMark("I_DEFAULT_CLEAR_DONE");
@@ -3206,6 +3453,8 @@ struct GraphicsPrivate {
 #ifdef MKXPZ_VITA_DIAGNOSTICS
             s42iMark("I_BLIT_RECT_DONE");
 #endif
+            glState.clearColor.pop();
+            glState.scissorTest.pop();
             GLMeta::blitEnd();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
             s42iMark("I_BLIT_END_DONE");
@@ -3379,6 +3628,8 @@ struct GraphicsPrivate {
 #ifdef MKXPZ_VITA_DIAGNOSTICS
         s42iMark("DEFAULT_CLEAR_BEGIN");
 #endif
+        glState.scissorTest.pushSet(false);
+        glState.clearColor.pushSet(Vec4(0, 0, 0, 1));
         FBO::clear();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
         s42iMark("DEFAULT_CLEAR_DONE");
@@ -3389,6 +3640,8 @@ struct GraphicsPrivate {
         s42iMark("BLIT_RECT_DONE");
         s42iMark("BLIT_END_BEGIN");
 #endif
+        glState.clearColor.pop();
+        glState.scissorTest.pop();
         
         GLMeta::blitEnd();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
@@ -4385,6 +4638,45 @@ void Graphics::cancelOneshotDialog() {
     p->cancelPendingOneshotDialog();
 }
 
+void Graphics::runOneshotShake() {
+    if (!isRenderThread()) {
+        p->oneshotShakeFramesLeft.store(60, std::memory_order_release);
+        return;
+    }
+
+    p->oneshotShakeFramesLeft.store(0, std::memory_order_release);
+    const float scaleX = p->scSize.x > 0 ? float(p->scSize.x) / 640.f : 1.f;
+    const float scaleY = p->scSize.y > 0 ? float(p->scSize.y) / 480.f : 1.f;
+    unsigned int seed = static_cast<unsigned int>(SDL_GetTicks() ^ 0x5EED1234u);
+    auto nextRand = [&seed]() -> int {
+        seed = seed * 1103515245u + 12345u;
+        return int((seed >> 16) & 0x7FFF);
+    };
+
+    for (int i = 0; i < 60; ++i) {
+        if (p->threadData->rqTerm || p->threadData->rqReset)
+            break;
+        const int maxOff = 60 - i;
+        const int rx = (nextRand() % (maxOff * 2)) - maxOff;
+        const int ry = (nextRand() % (maxOff * 2)) - maxOff;
+        p->oneshotShakeX = float(rx) * scaleX;
+        p->oneshotShakeY = float(ry) * scaleY;
+        if (!p->frozen) {
+            p->checkResize();
+            p->redrawScreen();
+        } else {
+            SDL_Delay(16);
+        }
+    }
+
+    p->oneshotShakeX = 0.f;
+    p->oneshotShakeY = 0.f;
+    if (!p->frozen && !p->threadData->rqTerm && !p->threadData->rqReset) {
+        p->checkResize();
+        p->redrawScreen();
+    }
+}
+
 void Graphics::reset() {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
     p->rescuePreviewCallback = nullptr;
@@ -4401,6 +4693,15 @@ void Graphics::reset() {
     p->dispList.clear();
     
     /* Reset attributes (frame count not included) */
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    p->cancelOneshotWindowDragImmediate();
+#else
+    p->oneshotDragX = 0.f;
+    p->oneshotDragY = 0.f;
+#endif
+    p->oneshotShakeX = 0.f;
+    p->oneshotShakeY = 0.f;
+    p->oneshotShakeFramesLeft.store(0, std::memory_order_release);
     p->fpsLimiter.resetFrameAdjust();
     p->frozen = false;
     p->screen.getPP().clearBuffers();
