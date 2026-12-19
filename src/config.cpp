@@ -659,6 +659,12 @@ void Config::readGameINI() {
         game.scripts = "Data/xScripts.rxdata";
         rgssVersion = 1;
         frameSkip = true;
+    } else if (game.scripts.empty() && mkxp_fs::fileExists("xScripts.rxdata")) {
+        if (game.title.empty())
+            game.title = "OneShot";
+        game.scripts = "xScripts.rxdata";
+        rgssVersion = 1;
+        frameSkip = true;
     }
     
     try {

@@ -47,12 +47,6 @@ struct ViewportPrivate
 	IntRect screenRect;
 	int isOnScreen;
 
-	bool debugFirstComposite = false;
-	bool debugLastDark = false;
-	size_t debugLastElems = 0;
-	int debugLastToneR = 0, debugLastToneG = 0, debugLastToneB = 0, debugLastToneGray = 0;
-	int debugLastColorA = 0;
-
 	EtcTemps tmp;
 
 	ViewportPrivate(int x, int y, int width, int height, Viewport *self)
@@ -137,8 +131,6 @@ void Viewport::initViewport(int x, int y, int width, int height)
 
 	/* Handle parent geometry */
 	onGeometryChange(scene->getGeometry());
-	oneshotMapDebugLog("VP_NEW vp=%p rect=(%d,%d,%d,%d) onScreen=%d",
-	                   (void *)this, x, y, width, height, p->isOnScreen);
 }
 
 Viewport::~Viewport()
@@ -198,41 +190,6 @@ void Viewport::composite()
 		return;
 
 	bool renderEffect = p->needsEffectRender(flashing);
-	{
-		const bool isDark =
-		    (p->tone->red <= -200 && p->tone->green <= -200 && p->tone->blue <= -200) ||
-		    (p->color->alpha >= 200 && p->color->red < 32 && p->color->green < 32 && p->color->blue < 32);
-		const int tr = int(p->tone->red);
-		const int tg = int(p->tone->green);
-		const int tb = int(p->tone->blue);
-		const int tgr = int(p->tone->gray);
-		const int ca = int(p->color->alpha);
-		const size_t elems = elements.getSize();
-		if (!p->debugFirstComposite || isDark != p->debugLastDark ||
-		    ((p->debugLastElems == 0) != (elems == 0)) ||
-		    std::abs(tr - p->debugLastToneR) >= 64 ||
-		    std::abs(tg - p->debugLastToneG) >= 64 ||
-		    std::abs(tb - p->debugLastToneB) >= 64 ||
-		    std::abs(ca - p->debugLastColorA) >= 64) {
-			p->debugFirstComposite = true;
-			p->debugLastDark = isDark;
-			p->debugLastElems = elems;
-			p->debugLastToneR = tr;
-			p->debugLastToneG = tg;
-			p->debugLastToneB = tb;
-			p->debugLastToneGray = tgr;
-			p->debugLastColorA = ca;
-			oneshotMapDebugLog(
-			    "VP_COMP vp=%p z=%d elems=%lu onScreen=%d emptyFlash=%d eff=%d dark=%d "
-			    "rect=(%d,%d,%d,%d) tone=(%.0f,%.0f,%.0f,%.0f) color=(%.0f,%.0f,%.0f,%.0f) bright=%d",
-			    (void *)this, getZ(), static_cast<unsigned long>(elems),
-			    p->isOnScreen, (int)emptyFlashFlag, (int)renderEffect, (int)isDark,
-			    p->rect->x, p->rect->y, p->rect->width, p->rect->height,
-			    p->tone->red, p->tone->green, p->tone->blue, p->tone->gray,
-			    p->color->red, p->color->green, p->color->blue, p->color->alpha,
-			    shState->graphics().getBrightness());
-		}
-	}
 
 	if (elements.getSize() == 0 && !renderEffect)
 		return;
@@ -278,10 +235,6 @@ void Viewport::onGeometryChange(const Geometry &geo)
 
 void Viewport::releaseResources()
 {
-	oneshotMapDebugLog("VP_DEL vp=%p z=%d elems=%lu tone=(%.0f,%.0f,%.0f,%.0f) color=(%.0f,%.0f,%.0f,%.0f)",
-	                   (void *)this, getZ(), static_cast<unsigned long>(elements.getSize()),
-	                   p->tone->red, p->tone->green, p->tone->blue, p->tone->gray,
-	                   p->color->red, p->color->green, p->color->blue, p->color->alpha);
 	unlink();
 
 	delete p;

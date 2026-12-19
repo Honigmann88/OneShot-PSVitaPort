@@ -905,6 +905,10 @@ int benchNextGame(Model &model) {
 } // namespace
 
 bool nativeLauncherDirectBoot() {
+#ifdef MKXPZ_PROTO_LAUNCHER
+  if (!standaloneOneshotFolder().empty())
+    return true;
+#endif
   try {
     auto conf = json5pp::parse5(hardrpg::readFile("app0:/mkxp.json", 65536));
     for (auto k : {"gameFolder", "customScript"}) {
@@ -934,6 +938,68 @@ bool nativeLauncherRequested(int argc, char **argv) {
 int runNativeLauncher(bool returning) {
   using namespace hardrpg;
   try {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    if (standaloneOneshotFolder().empty()) {
+      View view("app0:/font.ttf");
+      view.gpu = true;
+      Presenter presenter;
+      const std::string body =
+          "OneShot game files not found.\n\n"
+          "Copy your legal Steam game files (Data, Graphics, Audio, Fonts, xScripts.rxdata) "
+          "to ux0:/data/oneshot/";
+      const Image &card = view.oneshotDialog(2, "OneShot", body, "", "", 0, false);
+      const Image &caption = view.oneshotCaptionBar("OneShot for PS Vita", "Press Cross / Circle / Start to exit");
+
+      view.homeBg.active = false;
+      view.scene.clear();
+
+      View::Quad bg;
+      bg.x = 0;
+      bg.y = 0;
+      bg.w = 960;
+      bg.h = 544;
+      bg.color = {8, 14, 28};
+      view.scene.push_back(bg);
+
+      View::Quad cardQuad;
+      cardQuad.image = &card;
+      cardQuad.x = float((960 - card.width) / 2);
+      cardQuad.y = float((544 - card.height) / 2 - 14);
+      cardQuad.w = float(card.width);
+      cardQuad.h = float(card.height);
+      view.scene.push_back(cardQuad);
+
+      View::Quad capQuad;
+      capQuad.image = &caption;
+      capQuad.x = float((960 - caption.width) / 2);
+      capQuad.y = float(544 - caption.height);
+      capQuad.w = float(caption.width);
+      capQuad.h = float(caption.height);
+      view.scene.push_back(capQuad);
+
+      const uint32_t exitMask = SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_START;
+      SceCtrlData pad{};
+      sceCtrlPeekBufferPositive(0, &pad, 1);
+      bool waitRelease = (pad.buttons & exitMask) != 0;
+      for (;;) {
+        presenter.showScene(view);
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+          if (ev.type == SDL_QUIT)
+            return 0;
+        }
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        const bool pressed = (pad.buttons & exitMask) != 0;
+        if (waitRelease) {
+          if (!pressed)
+            waitRelease = false;
+        } else if (pressed) {
+          return 0;
+        }
+        SDL_Delay(16);
+      }
+    }
+#endif
     // Selections are only consumed on an explicit --hardrpg-play boot.
     // A leftover selection cannot silently launch a game on a fresh boot.
     std::remove("ux0:/data/hardrpg/selection.json");

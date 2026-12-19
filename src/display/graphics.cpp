@@ -1204,21 +1204,6 @@ public:
     void requestViewportRender(const Vec4 &c, const Vec4 &f, const Vec4 &t) {
         const IntRect &viewpRect = glState.scissorBox.get();
         const IntRect &screenRect = geometry.rect;
-        {
-            static bool prevDarkEffect = false;
-            const bool isDark = (t.x <= -0.75f && t.y <= -0.75f && t.z <= -0.75f) ||
-                                (c.w >= 0.75f && c.x < 0.15f && c.y < 0.15f && c.z < 0.15f) ||
-                                (f.w >= 0.75f && f.x < 0.15f && f.y < 0.15f && f.z < 0.15f);
-            if (isDark != prevDarkEffect) {
-                prevDarkEffect = isDark;
-                oneshotMapDebugLog(
-                    "VP_EFFECT dark=%d t=(%.2f,%.2f,%.2f,%.2f) c=(%.2f,%.2f,%.2f,%.2f) "
-                    "f=(%.2f,%.2f,%.2f,%.2f) viewp=(%d,%d,%d,%d)",
-                    (int)isDark, t.x, t.y, t.z, t.w, c.x, c.y, c.z, c.w,
-                    f.x, f.y, f.z, f.w,
-                    viewpRect.x, viewpRect.y, viewpRect.w, viewpRect.h);
-            }
-        }
         
         const bool toneRGBEffect = t.xyzNotNull();
         const bool toneGrayEffect = t.w != 0;
@@ -4084,7 +4069,6 @@ void Graphics::update(bool checkForShutdown) {
 
 void Graphics::freeze() {
     p->frozen = true;
-    oneshotMapDebugLog("GFX_FREEZE bright=%d", p->brightness);
     
     p->checkShutDownReset();
     p->checkResize();
@@ -4095,8 +4079,6 @@ void Graphics::freeze() {
 
 void Graphics::transition(int duration, const char *filename, int vague) {
     p->checkSyncLock();
-    oneshotMapDebugLog("GFX_TRANS dur=%d file=%s frozen=%d bright=%d",
-                       duration, filename ? filename : "", (int)p->frozen, p->brightness);
     
     if (!p->frozen)
         return;
@@ -4559,34 +4541,8 @@ void Graphics::setBrightness(int value) {
     if (p->brightness == value)
         return;
     
-    if (value <= 16 || p->brightness <= 16 || value == 255)
-        oneshotMapDebugLog("GFX_BRIGHT %d->%d", p->brightness, value);
-    
     p->brightness = value;
     p->screen.setBrightness(value / 255.0);
-}
-
-void oneshotMapDebugLog(const char *fmt, ...) {
-#ifdef __vita__
-    if (!shState || shState->config().game.scripts != "Data/xScripts.rxdata")
-        return;
-    static int logLines = 0;
-    if (logLines >= 600)
-        return;
-    ++logLines;
-    FILE *fp = std::fopen("ux0:/data/hardrpg/oneshot_map_debug.txt", "a");
-    if (!fp)
-        return;
-    std::fprintf(fp, "[f=%d] ", shState->graphics().getFrameCount());
-    va_list args;
-    va_start(args, fmt);
-    std::vfprintf(fp, fmt, args);
-    va_end(args);
-    std::fputc('\n', fp);
-    std::fclose(fp);
-#else
-    (void)fmt;
-#endif
 }
 
 void Graphics::showAchievement(const std::string &name, const std::string &description, const std::string &icon) {

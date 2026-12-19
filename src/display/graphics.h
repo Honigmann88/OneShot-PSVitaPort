@@ -135,8 +135,6 @@ private:
 #define GFX_LOCK shState->graphics().lock()
 #define GFX_UNLOCK shState->graphics().unlock()
 
-void oneshotMapDebugLog(const char *fmt, ...);
-
 struct OneshotWallpaperState {
     bool active = false;
     std::string name;

@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <algorithm>
 #include <string>
+#ifdef __vita__
+#include <sys/stat.h>
+#endif
 #include "util/json5pp.hpp"
 
 namespace {
@@ -46,6 +49,28 @@ bool safeExternal(const std::string &path) {
 
 } // namespace
 
+std::string standaloneOneshotFolder() {
+#ifdef __vita__
+    static const char *const kCandidates[] = {
+        "ux0:/data/oneshot",
+        "ux0:/data/hardrpg/games/OneShot",
+    };
+    static const char *const kScripts[] = {
+        "/Data/xScripts.rxdata",
+        "/xScripts.rxdata",
+    };
+    struct stat st{};
+    for (const char *dir : kCandidates) {
+        for (const char *rel : kScripts) {
+            std::string probe = std::string(dir) + rel;
+            if (stat(probe.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+                return dir;
+        }
+    }
+#endif
+    return {};
+}
+
 bool protoLauncherPick(std::string &gameFolder, int &rgssVersion,
                        std::vector<std::string> &rtps, std::string &vitaConfigPath,
                        std::map<std::string, std::string> &rtpRoots, bool consume,
@@ -54,6 +79,16 @@ bool protoLauncherPick(std::string &gameFolder, int &rgssVersion,
     rtpRoots.clear();
     vitaConfigPath.clear();
     if (execName) *execName = "Game";
+
+    // Standalone OneShot direct boot: prefer ux0:/data/oneshot/, fall back to
+    // ux0:/data/hardrpg/games/OneShot/ while preserving existing save/docs paths.
+    const std::string oneshotDir = standaloneOneshotFolder();
+    if (!oneshotDir.empty()) {
+        gameFolder = oneshotDir;
+        rgssVersion = 1;
+        vitaConfigPath = std::string(kConfigRoot) + "/oneshot_standalone.json";
+        return true;
+    }
 
     // The launcher just exited with a choice: validate and consume it.
     FILE *pick = std::fopen(kPickPath, "rb");
