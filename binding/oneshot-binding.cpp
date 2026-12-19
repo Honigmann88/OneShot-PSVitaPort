@@ -10,8 +10,11 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #ifdef __vita__
 #include <psp2/apputil.h>
@@ -33,6 +36,145 @@ std::string s_journalLang("en");
 bool s_obscuredCleared = false;
 bool s_allowExit = true;
 bool s_exiting = false;
+
+std::mutex s_wallpaperMutex;
+OneshotWallpaperState s_wallpaperState;
+bool s_wallpaperLoaded = false;
+
+const char *wallpaperStateFilePath() {
+#ifdef __vita__
+    return "ux0:/data/hardrpg/oneshot_save/wallpaper_state.txt";
+#else
+    return "wallpaper_state.txt";
+#endif
+}
+
+bool isRegularFilePath(const std::string &path) {
+    if (path.empty())
+        return false;
+    struct stat st;
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string resolveWallpaperImagePath(const std::string &rawName) {
+    if (rawName.empty())
+        return "";
+
+    std::string name = rawName;
+    for (char &ch : name) {
+        if (ch == '\\')
+            ch = '/';
+    }
+
+    // Match oneshot-ref non-Windows lookup: replace "w32" with "unix" for .png.
+    std::string nameFix = name;
+    const size_t w32Pos = nameFix.find("w32");
+    if (w32Pos != std::string::npos && w32Pos + 3 <= nameFix.size()) {
+        nameFix.replace(w32Pos, 3, "unix");
+    }
+
+    std::string gameFolder;
+    if (shState) {
+        gameFolder = shState->config().gameFolder;
+        while (!gameFolder.empty() && (gameFolder.back() == '/' || gameFolder.back() == '\\'))
+            gameFolder.pop_back();
+    }
+
+    std::vector<std::string> dirs;
+    if (!gameFolder.empty()) {
+        dirs.push_back(gameFolder + "/Wallpaper/");
+        dirs.push_back(gameFolder + "/wallpaper/");
+    }
+    dirs.push_back("Wallpaper/");
+    dirs.push_back("wallpaper/");
+#ifdef __vita__
+    dirs.push_back("ux0:/data/hardrpg/oneshot_docs/Wallpaper/");
+#endif
+
+    const std::string suffixes[] = {
+        nameFix + ".png",
+        name + ".png",
+        name + ".bmp",
+        nameFix + ".bmp",
+        nameFix + ".jpg",
+        name + ".jpg",
+        nameFix + ".jpeg",
+        name + ".jpeg",
+        name,
+        nameFix
+    };
+
+    for (const std::string &dir : dirs) {
+        for (const std::string &sfx : suffixes) {
+            const std::string candidate = dir + sfx;
+            if (isRegularFilePath(candidate))
+                return candidate;
+        }
+    }
+
+    if (!gameFolder.empty()) {
+        const std::string direct = gameFolder + "/" + name;
+        if (isRegularFilePath(direct))
+            return direct;
+        return gameFolder + "/Wallpaper/" + nameFix + ".png";
+    }
+    if (isRegularFilePath(name))
+        return name;
+    return "Wallpaper/" + nameFix + ".png";
+}
+
+void saveWallpaperStateLocked() {
+#ifdef __vita__
+    sceIoMkdir("ux0:/data/hardrpg", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/oneshot_save", 0777);
+#endif
+    FILE *fp = std::fopen(wallpaperStateFilePath(), "wb");
+    if (!fp)
+        return;
+    if (s_wallpaperState.active) {
+        std::fprintf(fp, "active=1\nname=%s\npath=%s\ncolor=%06x\n",
+                     s_wallpaperState.name.c_str(),
+                     s_wallpaperState.imagePath.c_str(),
+                     static_cast<unsigned int>(s_wallpaperState.color & 0xFFFFFFu));
+    } else {
+        std::fprintf(fp, "active=0\n");
+    }
+    std::fclose(fp);
+}
+
+void loadWallpaperStateLocked() {
+    s_wallpaperLoaded = true;
+    FILE *fp = std::fopen(wallpaperStateFilePath(), "rb");
+    if (!fp)
+        return;
+
+    OneshotWallpaperState loaded;
+    char buf[1024];
+    while (std::fgets(buf, sizeof(buf), fp)) {
+        std::string line(buf);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            line.pop_back();
+        if (line.rfind("active=", 0) == 0) {
+            loaded.active = (line.substr(7) == "1");
+        } else if (line.rfind("name=", 0) == 0) {
+            loaded.name = line.substr(5);
+        } else if (line.rfind("path=", 0) == 0) {
+            loaded.imagePath = line.substr(5);
+        } else if (line.rfind("color=", 0) == 0) {
+            loaded.color = static_cast<uint32_t>(std::strtoul(line.c_str() + 6, nullptr, 16)) & 0xFFFFFFu;
+        }
+    }
+    std::fclose(fp);
+
+    if (loaded.active) {
+        if (!isRegularFilePath(loaded.imagePath) && !loaded.name.empty()) {
+            loaded.imagePath = resolveWallpaperImagePath(loaded.name);
+        }
+        s_wallpaperState = std::move(loaded);
+    } else {
+        s_wallpaperState = OneshotWallpaperState{};
+    }
+}
 
 enum OneshotMsgType {
     MSG_INFO = 0,
@@ -238,17 +380,44 @@ RB_METHOD(oneshotCRC32) {
 
 // ---------------------------------------------------------------- Wallpaper
 
+OneshotWallpaperState oneshotGetWallpaperState() {
+    std::lock_guard<std::mutex> lock(s_wallpaperMutex);
+    if (!s_wallpaperLoaded)
+        loadWallpaperStateLocked();
+    return s_wallpaperState;
+}
+
 RB_METHOD(wallpaperSet) {
     RB_UNUSED_PARAM;
     const char *name;
     int color = 0;
     rb_get_args(argc, argv, "z|i", &name, &color RB_ARG_END);
-    Debug() << "[OneShot] Wallpaper.set name=" << name << " color=" << color;
+    const std::string nameStr = name ? name : "";
+    const std::string resolvedPath = resolveWallpaperImagePath(nameStr);
+    const uint32_t rgb = static_cast<uint32_t>(color) & 0xFFFFFFu;
+    {
+        std::lock_guard<std::mutex> lock(s_wallpaperMutex);
+        s_wallpaperLoaded = true;
+        s_wallpaperState.active = !nameStr.empty();
+        s_wallpaperState.name = nameStr;
+        s_wallpaperState.imagePath = resolvedPath;
+        s_wallpaperState.color = rgb;
+        saveWallpaperStateLocked();
+    }
+    Debug() << "[OneShot] Wallpaper.set name=" << nameStr
+            << " path=" << resolvedPath
+            << " color=" << color;
     return Qnil;
 }
 
 RB_METHOD(wallpaperReset) {
     RB_UNUSED_PARAM;
+    {
+        std::lock_guard<std::mutex> lock(s_wallpaperMutex);
+        s_wallpaperLoaded = true;
+        s_wallpaperState = OneshotWallpaperState{};
+        saveWallpaperStateLocked();
+    }
     Debug() << "[OneShot] Wallpaper.reset";
     return Qnil;
 }
@@ -373,6 +542,11 @@ void oneshotBindingInit() {
     sceIoMkdir("ux0:/data/hardrpg/oneshot_save/save_backups", 0777);
     sceIoMkdir("ux0:/data/hardrpg/oneshot_docs", 0777);
     sceIoMkdir("ux0:/data/hardrpg/oneshot_docs/Oneshot", 0777);
+
+    {
+        std::lock_guard<std::mutex> lock(s_wallpaperMutex);
+        loadWallpaperStateLocked();
+    }
 
     userName = vitaSystemUserName();
     langCode = vitaSystemLanguage();

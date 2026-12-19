@@ -80,6 +80,7 @@ struct VitaGLTexturePrefix
 #include <psp2/kernel/processmgr.h>
 #include <psp2/display.h>
 #include <psp2/ctrl.h>
+#include <psp2/io/dirent.h>
 #include "vita_input.h"
 #ifdef MKXPZ_PROTO_LAUNCHER
 #include "native_launcher/image.h"
@@ -104,6 +105,7 @@ struct VitaGLTexturePrefix
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <errno.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -1637,6 +1639,427 @@ struct GraphicsPrivate {
     bool playingGame() const { return threadData->config.gameFolder != "app0:/stub"; }
     /* Whether the game asked for typed text last frame (Input.text_input). */
     bool textWanted = false;
+    bool oneshotDocsComboHeld = false;
+    bool oneshotDocsOpen = false;
+    enum OneshotDocsMode { DocsList = 0, DocsText = 1, DocsImage = 2, DocsWallpaper = 3 };
+    OneshotDocsMode oneshotDocsMode = DocsList;
+    struct OneshotDocItem {
+        std::string label;
+        std::string fullPath;
+        std::string tag;
+        bool isWallpaper = false;
+        bool isImage = false;
+    };
+    std::vector<OneshotDocItem> oneshotDocsItems;
+    std::vector<std::string> oneshotDocsNames;
+    std::vector<std::string> oneshotDocsTags;
+    int oneshotDocsSel = 0;
+    int oneshotDocsListScroll = 0;
+    static constexpr int oneshotDocsVisibleRows = 8;
+    static constexpr int oneshotDocsVisibleTextLines = 15;
+    std::string oneshotDocsViewTitle;
+    std::vector<std::string> oneshotDocsWrappedLines;
+    int oneshotDocsTextScroll = 0;
+    hardrpg::Image oneshotDocsImage;
+    int oneshotDocsOrigW = 0, oneshotDocsOrigH = 0;
+    std::string oneshotDocsError;
+    OneshotWallpaperState oneshotDocsWp;
+
+    static std::string toLowerAscii(std::string s) {
+        for (char &ch : s)
+            ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        return s;
+    }
+
+    static bool hasImageExt(const std::string &name) {
+        const size_t dot = name.rfind('.');
+        if (dot == std::string::npos)
+            return false;
+        const std::string ext = toLowerAscii(name.substr(dot));
+        return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp";
+    }
+
+    static bool hasTxtExt(const std::string &name) {
+        const size_t dot = name.rfind('.');
+        if (dot == std::string::npos)
+            return false;
+        return toLowerAscii(name.substr(dot)) == ".txt";
+    }
+
+    static void scanOneshotDocsDir(const std::string &dirPath, const std::string &relPrefix,
+                                   int depth, std::vector<OneshotDocItem> &out) {
+        if (depth > 3)
+            return;
+        SceUID dfd = sceIoDopen(dirPath.c_str());
+        if (dfd < 0)
+            return;
+        SceIoDirent ent;
+        std::memset(&ent, 0, sizeof(ent));
+        while (sceIoDread(dfd, &ent) > 0) {
+            const std::string name(ent.d_name);
+            if (name.empty() || name == "." || name == ".." || name[0] == '.') {
+                std::memset(&ent, 0, sizeof(ent));
+                continue;
+            }
+            const std::string full = dirPath + "/" + name;
+            const std::string rel = relPrefix.empty() ? name : (relPrefix + "/" + name);
+            if (SCE_S_ISDIR(ent.d_stat.st_mode)) {
+                scanOneshotDocsDir(full, rel, depth + 1, out);
+            } else if (SCE_S_ISREG(ent.d_stat.st_mode)) {
+                OneshotDocItem item;
+                item.label = rel;
+                item.fullPath = full;
+                item.isImage = hasImageExt(name);
+                item.tag = item.isImage ? "[IMG]" : (hasTxtExt(name) ? "[TXT]" : "[FILE]");
+                out.push_back(std::move(item));
+            }
+            std::memset(&ent, 0, sizeof(ent));
+        }
+        sceIoDclose(dfd);
+    }
+
+    void refreshOneshotDocsList() {
+        oneshotDocsWp = oneshotGetWallpaperState();
+        std::vector<OneshotDocItem> scanned;
+        scanOneshotDocsDir("ux0:/data/hardrpg/oneshot_docs", "", 0, scanned);
+        std::sort(scanned.begin(), scanned.end(),
+                  [](const OneshotDocItem &a, const OneshotDocItem &b) {
+                      return toLowerAscii(a.label) < toLowerAscii(b.label);
+                  });
+
+        oneshotDocsItems.clear();
+        OneshotDocItem wpEntry;
+        wpEntry.label = "Current Wallpaper";
+        wpEntry.isWallpaper = true;
+        wpEntry.tag = oneshotDocsWp.active
+                          ? (oneshotDocsWp.name.empty() ? "[Active]" : ("[" + oneshotDocsWp.name + "]"))
+                          : "[None]";
+        oneshotDocsItems.push_back(std::move(wpEntry));
+        for (auto &it : scanned)
+            oneshotDocsItems.push_back(std::move(it));
+
+        oneshotDocsNames.clear();
+        oneshotDocsTags.clear();
+        oneshotDocsNames.reserve(oneshotDocsItems.size());
+        oneshotDocsTags.reserve(oneshotDocsItems.size());
+        for (const auto &it : oneshotDocsItems) {
+            oneshotDocsNames.push_back(it.label);
+            oneshotDocsTags.push_back(it.tag);
+        }
+        if (oneshotDocsSel >= int(oneshotDocsItems.size()))
+            oneshotDocsSel = std::max(0, int(oneshotDocsItems.size()) - 1);
+        oneshotDocsListScroll = std::max(0, std::min(oneshotDocsListScroll,
+                                                     std::max(0, int(oneshotDocsItems.size()) - oneshotDocsVisibleRows)));
+    }
+
+    static std::string loadOneshotTextFile(const std::string &path) {
+        FILE *fp = std::fopen(path.c_str(), "rb");
+        if (!fp)
+            return "(Could not open file)";
+        static constexpr size_t kMaxBytes = 512 * 1024;
+        std::string content;
+        char buf[4096];
+        while (content.size() < kMaxBytes) {
+            const size_t want = std::min(sizeof(buf), kMaxBytes - content.size());
+            const size_t n = std::fread(buf, 1, want, fp);
+            if (n == 0)
+                break;
+            content.append(buf, n);
+        }
+        std::fclose(fp);
+        if (content.size() >= 3 &&
+            static_cast<unsigned char>(content[0]) == 0xEF &&
+            static_cast<unsigned char>(content[1]) == 0xBB &&
+            static_cast<unsigned char>(content[2]) == 0xBF) {
+            content.erase(0, 3);
+        }
+        for (char &ch : content) {
+            if (ch == '\0')
+                ch = ' ';
+        }
+        return content;
+    }
+
+    static hardrpg::Image loadOneshotOverlayImage(const std::string &path, int maxW, int maxH,
+                                                  int &origW, int &origH) {
+        origW = 0;
+        origH = 0;
+        hardrpg::Image img;
+        SDL_Surface *raw = IMG_Load(path.c_str());
+        if (raw) {
+            SDL_Surface *conv = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ABGR8888, 0);
+            SDL_FreeSurface(raw);
+            if (conv) {
+                if (SDL_MUSTLOCK(conv))
+                    SDL_LockSurface(conv);
+                const int w = conv->w;
+                const int h = conv->h;
+                if (w > 0 && h > 0) {
+                    origW = w;
+                    origH = h;
+                    img = hardrpg::Image::blank(w, h);
+                    const auto *srcBase = static_cast<const uint8_t *>(conv->pixels);
+                    for (int y = 0; y < h; ++y) {
+                        const uint8_t *src = srcBase + size_t(y) * size_t(conv->pitch);
+                        uint8_t *dst = img.rgba.data() + size_t(y) * size_t(w) * 4;
+                        for (int x = 0; x < w; ++x, src += 4, dst += 4) {
+                            const uint8_t a = src[3];
+                            dst[0] = uint8_t((uint16_t(src[0]) * a + 127) / 255);
+                            dst[1] = uint8_t((uint16_t(src[1]) * a + 127) / 255);
+                            dst[2] = uint8_t((uint16_t(src[2]) * a + 127) / 255);
+                            dst[3] = a;
+                        }
+                    }
+                    img.touch();
+                }
+                if (SDL_MUSTLOCK(conv))
+                    SDL_UnlockSurface(conv);
+                SDL_FreeSurface(conv);
+            }
+        }
+        if (img.empty()) {
+            img = hardrpg::Image::load(path);
+            if (!img.empty()) {
+                origW = img.width;
+                origH = img.height;
+            }
+        }
+        if (!img.empty() && maxW > 0 && maxH > 0 && (img.width > maxW || img.height > maxH)) {
+            const double scale = std::min(double(maxW) / img.width, double(maxH) / img.height);
+            const int fitW = std::max(1, int(img.width * scale + 0.5));
+            const int fitH = std::max(1, int(img.height * scale + 0.5));
+            img = img.resized(fitW, fitH);
+            img.touch();
+        }
+        return img;
+    }
+
+    void drawOneshotDocsOverlay() {
+        if (!overlayView)
+            return;
+        if (oneshotDocsMode == DocsList) {
+            gameMenuLayer.drawOneshotDialog(
+                overlayView->oneshotDocsList(oneshotDocsNames, oneshotDocsTags,
+                                             oneshotDocsSel, oneshotDocsListScroll,
+                                             oneshotDocsVisibleRows,
+                                             oneshotDocsWp.active, oneshotDocsWp.name),
+                winSize.x, winSize.y);
+        } else if (oneshotDocsMode == DocsText) {
+            gameMenuLayer.drawOneshotDialog(
+                overlayView->oneshotTextViewer(oneshotDocsViewTitle, oneshotDocsWrappedLines,
+                                               oneshotDocsTextScroll, oneshotDocsVisibleTextLines),
+                winSize.x, winSize.y);
+        } else if (oneshotDocsMode == DocsImage) {
+            std::string left = oneshotDocsViewTitle;
+            if (oneshotDocsOrigW > 0 && oneshotDocsOrigH > 0)
+                left += "  (" + std::to_string(oneshotDocsOrigW) + "x" + std::to_string(oneshotDocsOrigH) + ")";
+            const hardrpg::Image &cap = overlayView->oneshotCaptionBar(left, "O: Back   L+R+Triangle: Close");
+            const hardrpg::Image *errCard = oneshotDocsError.empty()
+                                                ? nullptr
+                                                : &overlayView->oneshotStatusCard("Image Error", oneshotDocsError);
+            gameMenuLayer.drawOneshotImageViewer(
+                oneshotDocsImage.empty() ? nullptr : &oneshotDocsImage,
+                false, 0.f, 0.f, 0.f, &cap, errCard, winSize.x, winSize.y);
+        } else if (oneshotDocsMode == DocsWallpaper) {
+            if (!oneshotDocsWp.active) {
+                const hardrpg::Image &card = overlayView->oneshotStatusCard("Current Wallpaper", "No wallpaper set");
+                gameMenuLayer.drawOneshotImageViewer(nullptr, false, 0.f, 0.f, 0.f, nullptr, &card,
+                                                     winSize.x, winSize.y);
+            } else {
+                const float r = float((oneshotDocsWp.color >> 16) & 0xFF) / 255.f;
+                const float g = float((oneshotDocsWp.color >> 8) & 0xFF) / 255.f;
+                const float b = float(oneshotDocsWp.color & 0xFF) / 255.f;
+                char hexBuf[16];
+                std::snprintf(hexBuf, sizeof(hexBuf), "#%06X",
+                              static_cast<unsigned int>(oneshotDocsWp.color & 0xFFFFFFu));
+                const std::string left = "Wallpaper: " +
+                                         (oneshotDocsWp.name.empty() ? "(unnamed)" : oneshotDocsWp.name) +
+                                         "   Fill: " + hexBuf;
+                const hardrpg::Image &cap = overlayView->oneshotCaptionBar(left, "O: Back   L+R+Triangle: Close");
+                const hardrpg::Image *errCard = oneshotDocsError.empty()
+                                                    ? nullptr
+                                                    : &overlayView->oneshotStatusCard("Current Wallpaper", oneshotDocsError);
+                gameMenuLayer.drawOneshotImageViewer(
+                    oneshotDocsImage.empty() ? nullptr : &oneshotDocsImage,
+                    true, r, g, b, &cap, errCard, winSize.x, winSize.y);
+            }
+        }
+    }
+
+    void runOneshotDocsOverlay() {
+        if (!ensureOverlayView())
+            return;
+        oneshotDocsMode = DocsList;
+        oneshotDocsSel = 0;
+        oneshotDocsListScroll = 0;
+        oneshotDocsTextScroll = 0;
+        oneshotDocsWrappedLines.clear();
+        oneshotDocsImage = {};
+        oneshotDocsError.clear();
+        refreshOneshotDocsList();
+
+        oneshotDocsOpen = true;
+        threadData->ethread->setGameMenuOpen(true);
+        if (fastForward.active) {
+            fastForward.active = false;
+            applyFrameRate();
+        }
+
+        SceCtrlData pad = {};
+        uint32_t prevButtons = 0;
+        if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0)
+            prevButtons = pad.buttons;
+        bool waitComboRelease = true;
+        int holdDir = 0;
+        uint64_t nextRepeatMs = 0;
+        int prevStickY = 0;
+
+        auto moveList = [&](int delta) {
+            const int total = int(oneshotDocsItems.size());
+            if (total <= 0)
+                return;
+            oneshotDocsSel = std::max(0, std::min(total - 1, oneshotDocsSel + delta));
+            if (oneshotDocsSel < oneshotDocsListScroll)
+                oneshotDocsListScroll = oneshotDocsSel;
+            else if (oneshotDocsSel >= oneshotDocsListScroll + oneshotDocsVisibleRows)
+                oneshotDocsListScroll = oneshotDocsSel - oneshotDocsVisibleRows + 1;
+        };
+
+        auto scrollText = [&](int delta) {
+            const int maxScroll = std::max(0, int(oneshotDocsWrappedLines.size()) - oneshotDocsVisibleTextLines);
+            oneshotDocsTextScroll = std::max(0, std::min(maxScroll, oneshotDocsTextScroll + delta));
+        };
+
+        for (;;) {
+            if (threadData->rqTerm || threadData->ethread->returnToLauncherRequested())
+                break;
+
+            const uint64_t nowMs = overlayClockMs();
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
+                const uint32_t buttons = pad.buttons;
+                const uint32_t pressed = buttons & ~prevButtons;
+                prevButtons = buttons;
+
+                const bool lrtHeld = ((buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ==
+                                      (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) &&
+                                     !(buttons & (SCE_CTRL_START | SCE_CTRL_SELECT));
+                if (waitComboRelease) {
+                    if (!lrtHeld)
+                        waitComboRelease = false;
+                } else if (lrtHeld) {
+                    break;
+                }
+
+                const int stickY = pad.ly < 76 ? -1 : (pad.ly > 180 ? 1 : 0);
+                const int curDir = (buttons & SCE_CTRL_UP) ? -1
+                                   : ((buttons & SCE_CTRL_DOWN) ? 1 : stickY);
+                bool stepUp = (pressed & SCE_CTRL_UP) || (stickY == -1 && prevStickY != -1);
+                bool stepDown = (pressed & SCE_CTRL_DOWN) || (stickY == 1 && prevStickY != 1);
+                prevStickY = stickY;
+
+                if (curDir != 0) {
+                    if (curDir != holdDir || stepUp || stepDown) {
+                        holdDir = curDir;
+                        nextRepeatMs = nowMs + 260;
+                    } else if (nowMs >= nextRepeatMs) {
+                        if (curDir < 0)
+                            stepUp = true;
+                        else
+                            stepDown = true;
+                        nextRepeatMs = nowMs + 55;
+                    }
+                } else {
+                    holdDir = 0;
+                }
+
+                if (oneshotDocsMode == DocsList) {
+                    if (stepUp)
+                        moveList(-1);
+                    else if (stepDown)
+                        moveList(1);
+                    else if (pressed & SCE_CTRL_LEFT)
+                        moveList(-oneshotDocsVisibleRows);
+                    else if (pressed & SCE_CTRL_RIGHT)
+                        moveList(oneshotDocsVisibleRows);
+                    else if (pressed & SCE_CTRL_CROSS) {
+                        if (oneshotDocsSel >= 0 && oneshotDocsSel < int(oneshotDocsItems.size())) {
+                            const OneshotDocItem &item = oneshotDocsItems[oneshotDocsSel];
+                            oneshotDocsImage = {};
+                            oneshotDocsError.clear();
+                            if (item.isWallpaper) {
+                                oneshotDocsWp = oneshotGetWallpaperState();
+                                if (oneshotDocsWp.active) {
+                                    oneshotDocsImage = loadOneshotOverlayImage(
+                                        oneshotDocsWp.imagePath, 960, 506, oneshotDocsOrigW, oneshotDocsOrigH);
+                                    if (oneshotDocsImage.empty()) {
+                                        oneshotDocsError = "Wallpaper image not found:\n" + oneshotDocsWp.imagePath;
+                                    }
+                                }
+                                oneshotDocsMode = DocsWallpaper;
+                            } else if (item.isImage) {
+                                oneshotDocsViewTitle = item.label;
+                                oneshotDocsImage = loadOneshotOverlayImage(
+                                    item.fullPath, 928, 474, oneshotDocsOrigW, oneshotDocsOrigH);
+                                if (oneshotDocsImage.empty())
+                                    oneshotDocsError = "Could not load image:\n" + item.label;
+                                oneshotDocsMode = DocsImage;
+                            } else {
+                                oneshotDocsViewTitle = item.label;
+                                const std::string content = loadOneshotTextFile(item.fullPath);
+                                oneshotDocsWrappedLines = overlayView->wrapOneshotText(content, 17, 860 - 66);
+                                oneshotDocsTextScroll = 0;
+                                oneshotDocsMode = DocsText;
+                            }
+                        }
+                    } else if (pressed & SCE_CTRL_CIRCLE) {
+                        break;
+                    }
+                } else if (oneshotDocsMode == DocsText) {
+                    if (stepUp)
+                        scrollText(-1);
+                    else if (stepDown)
+                        scrollText(1);
+                    else if (pressed & SCE_CTRL_LEFT)
+                        scrollText(-(oneshotDocsVisibleTextLines - 2));
+                    else if (pressed & SCE_CTRL_RIGHT)
+                        scrollText(oneshotDocsVisibleTextLines - 2);
+                    else if (pressed & SCE_CTRL_CIRCLE) {
+                        oneshotDocsWrappedLines.clear();
+                        oneshotDocsMode = DocsList;
+                    }
+                } else {
+                    // DocsImage or DocsWallpaper
+                    if (pressed & SCE_CTRL_CIRCLE) {
+                        oneshotDocsImage = {};
+                        oneshotDocsError.clear();
+                        oneshotDocsMode = DocsList;
+                    }
+                }
+            }
+
+            checkResize();
+            redrawScreen();
+        }
+
+        oneshotDocsOpen = false;
+        oneshotDocsImage = {};
+        oneshotDocsWrappedLines.clear();
+        oneshotDocsError.clear();
+        gameMenuLayer.release();
+
+        for (int frame = 0; frame < 30 && !threadData->rqTerm; ++frame) {
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0 || !pad.buttons)
+                break;
+            redrawScreen();
+        }
+        oneshotDocsComboHeld = (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) &&
+                               ((pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ==
+                                (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE));
+        vitaResetControls();
+        vitaPadReset();
+        threadData->ethread->setGameMenuOpen(false);
+        fpsLimiter.resetFrameAdjust();
+    }
     void updateGameOverlays() {
         const unsigned epoch = vitaResumeEpoch();
         if (epoch != keyboardEpoch && gameKeyboard.visible())
@@ -1655,6 +2078,32 @@ struct GraphicsPrivate {
             }
             runGameMenu();
             return;
+        }
+
+        /* OneShot: Docs & Wallpaper overlay (L + R + Triangle; never conflicts
+         * with L + R + Start or L + R + Select). */
+        {
+            SceCtrlData comboPad = {};
+            const bool lrtDown = (sceCtrlPeekBufferPositive(0, &comboPad, 1) > 0) &&
+                                 ((comboPad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ==
+                                  (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) &&
+                                 !(comboPad.buttons & (SCE_CTRL_START | SCE_CTRL_SELECT));
+            if (lrtDown && !oneshotDocsComboHeld) {
+                oneshotDocsComboHeld = true;
+                floatingDock.collapse();
+                if (dockHoldsTouch) {
+                    dockHoldsTouch = false;
+                    vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), toastHoldsTouch || gameKeyboard.capturing());
+                }
+                if (gameKeyboard.visible()) {
+                    gameKeyboard.close();
+                    vitaSetKeyboardOverlay({}, true);
+                }
+                runOneshotDocsOverlay();
+                return;
+            } else if (!lrtDown) {
+                oneshotDocsComboHeld = false;
+            }
         }
 
         /* A game asking for typed text gets the keyboard, and it goes away
@@ -2203,7 +2652,7 @@ struct GraphicsPrivate {
     void swapGLBuffer() {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
         /* Hidden while the in-game menu is open: it would show through it. */
-        if (threadData->config.performanceMetrics && !gameMenu.isOpen() && !gameKeyboard.visible())
+        if (threadData->config.performanceMetrics && !gameMenu.isOpen() && !gameKeyboard.visible() && !oneshotDocsOpen)
             drawStats();
 #else
         if (threadData->config.performanceMetrics)
@@ -2212,7 +2661,7 @@ struct GraphicsPrivate {
                                     scSize.x, scSize.y);
 #endif
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
-        if (fastForward.active && !gameMenu.isOpen())
+        if (fastForward.active && !gameMenu.isOpen() && !oneshotDocsOpen)
             gameMenuLayer.drawFastForward(winSize.x, winSize.y, scOffset.x);
 #else
         if (fastForward.active)
@@ -2221,7 +2670,7 @@ struct GraphicsPrivate {
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
         if (gameMenu.isOpen() && gameMenuView)
             gameMenuLayer.draw(*gameMenuView, winSize.x, winSize.y);
-        else if (playingGame()) {
+        else if (playingGame() && !oneshotDocsOpen) {
             if (gameKeyboard.visible() && overlayView) {
                 const hardrpg::Image *preview = nullptr;
                 const int lit = gameKeyboard.litIndex();
@@ -2252,6 +2701,9 @@ struct GraphicsPrivate {
                                            oneshotDialogYes, oneshotDialogNo, oneshotDialogSel,
                                            hardrpg::confirmIsCircle()),
                 winSize.x, winSize.y);
+        }
+        if (oneshotDocsOpen && ensureOverlayView()) {
+            drawOneshotDocsOverlay();
         }
 #endif
 #ifdef MKXPZ_VITA_DIAGNOSTICS
@@ -2413,9 +2865,9 @@ struct GraphicsPrivate {
         if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
             l = pad.buttons & SCE_CTRL_LTRIGGER;
             r = pad.buttons & SCE_CTRL_RTRIGGER;
-            /* L+R+Select returns to the launcher and L+R+Start opens the
-             * menu: neither switches fast forward. */
-            select = pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START);
+            /* L+R+Select returns to the launcher, L+R+Start opens the menu,
+             * and L+R+Triangle opens Docs & Wallpaper: none switches fast forward. */
+            select = pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_TRIANGLE);
         }
         const bool mapped = vitaFastForwardHeld();
 #else
@@ -2446,7 +2898,8 @@ struct GraphicsPrivate {
         else if (gameMenu.isOpen() && gameMenuView)
             gameMenuLayer.prepareMenuGlass(screen.getPP().frontBuffer().tex.gl,
                                            IntRect(scOffset.x, scOffset.y, scSize.x, scSize.y));
-        else if (oneshotDialogOpen)
+        else if (oneshotDialogOpen ||
+                 (oneshotDocsOpen && !(oneshotDocsMode == DocsWallpaper && oneshotDocsWp.active)))
             gameMenuLayer.prepareMenuGlass(screen.getPP().frontBuffer().tex.gl,
                                            IntRect(scOffset.x, scOffset.y, scSize.x, scSize.y));
         /* The achievement popup's glass, along the top of this frame. */

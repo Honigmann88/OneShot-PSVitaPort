@@ -91,6 +91,17 @@ public:
   const Image &oneshotDialog(int type, const std::string &title, const std::string &body,
                              const std::string &yesLabel, const std::string &noLabel,
                              int selectedButton, bool circleConfirms);
+  // OneShot Docs & Wallpaper viewer overlays (main/render thread only).
+  std::vector<std::string> wrapOneshotText(const std::string &text, int fontSize, int maxWidth);
+  const Image &oneshotDocsList(const std::vector<std::string> &names,
+                               const std::vector<std::string> &tags,
+                               int selected, int scroll, int visibleRows,
+                               bool wpActive, const std::string &wpName);
+  const Image &oneshotTextViewer(const std::string &title,
+                                 const std::vector<std::string> &lines,
+                                 int scroll, int visibleLines);
+  const Image &oneshotCaptionBar(const std::string &leftText, const std::string &rightText);
+  const Image &oneshotStatusCard(const std::string &title, const std::string &message);
   bool gpu = false;      // the presenter draws scene; pixels hold nothing
   // Drawn over a running game: sheets keep a see-through background and
   // pixels start transparent (premultiplied alpha).
@@ -192,7 +203,7 @@ private:
   Image shoulderGlow[2];
   int shoulderX[2] = {0, 0}, shoulderY[2] = {0, 0};
   const Image &shoulder(int side, int &x, int &y);
-  Layer statsLayer, previewLayer, toastLayer, oneshotDialogLayer;
+  Layer statsLayer, previewLayer, toastLayer, oneshotDialogLayer, oneshotDocsLayer, oneshotCaptionLayer;
   std::map<std::string, Layer> touchButtonCache;
   std::list<std::pair<std::string, Image>> keyboardImages; // newest first
   void centredLabel(float cx, float cy, const std::string &text, int size);

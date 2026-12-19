@@ -477,6 +477,52 @@ public:
         end();
     }
 
+    // Full-screen OneShot image or wallpaper viewer rendered strictly on the
+    // main/render thread using the cached launcher-quad program.
+    void drawOneshotImageViewer(const hardrpg::Image *picture, bool useFillColor,
+                                float fillR, float fillG, float fillB,
+                                const hardrpg::Image *captionBar,
+                                const hardrpg::Image *centerCard,
+                                int winW, int winH) {
+        if (!begin(winW, winH))
+            return;
+        if (useFillColor) {
+            quad(0, 0, 960, 544, fillR, fillG, fillB, 1.0f, 0, nullptr);
+        } else if (menuGlassFresh && glassProgram) {
+            glState.program.set(glassProgram);
+            glUniform1i(glassImage, 0);
+            glBindTexture(GL_TEXTURE_2D, menuQuarter.tex.gl);
+            glassQuad(0, 0, 960, 544, 0, 0, 1, 1, 0);
+            glState.program.set(program);
+            quad(0, 0, 960, 544, 0.03f, 0.03f, 0.05f, 0.78f, 0, nullptr);
+        } else {
+            quad(0, 0, 960, 544, 0.03f, 0.03f, 0.05f, 0.88f, 0, nullptr);
+        }
+        menuGlassFresh = false;
+        const float barH = (captionBar && !captionBar->empty()) ? float(captionBar->height) : 0.f;
+        const float availW = useFillColor ? 960.f : 928.f;
+        const float availH = (useFillColor ? 544.f : 512.f) - barH;
+        if (picture && !picture->empty() && availW > 0.f && availH > 0.f) {
+            const float sx = availW / float(picture->width);
+            const float sy = availH / float(picture->height);
+            const float scale = std::min(sx, sy);
+            const float dw = float(picture->width) * scale;
+            const float dh = float(picture->height) * scale;
+            const float dx = (960.f - dw) * 0.5f;
+            const float dy = ((544.f - barH) - dh) * 0.5f;
+            quad(dx, dy, dw, dh, 1, 1, 1, 1, 0, picture);
+        }
+        if (centerCard && !centerCard->empty()) {
+            const float cx = (960.f - float(centerCard->width)) * 0.5f;
+            const float cy = ((544.f - barH) - float(centerCard->height)) * 0.5f;
+            quad(cx, cy, float(centerCard->width), float(centerCard->height), 1, 1, 1, 1, 0, centerCard);
+        }
+        if (captionBar && !captionBar->empty()) {
+            quad(0, 544.f - barH, float(captionBar->width), barH, 1, 1, 1, 1, 0, captionBar);
+        }
+        end();
+    }
+
     // Before the game is drawn to the screen while the menu is open: the
     // whole frame at a quarter size, stretched back when the menu is drawn.
     void prepareMenuGlass(GLuint game, const IntRect &gameRect) {

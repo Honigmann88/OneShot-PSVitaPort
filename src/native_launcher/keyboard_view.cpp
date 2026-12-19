@@ -458,6 +458,250 @@ const Image &View::oneshotDialog(int type, const std::string &title, const std::
   return oneshotDialogLayer.image;
 }
 
+std::vector<std::string> View::wrapOneshotText(const std::string &text, int fontSize, int maxWidth) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    size_t nl = text.find('\n', pos);
+    std::string raw = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+    if (!raw.empty() && raw.back() == '\r')
+      raw.pop_back();
+    std::string expanded;
+    expanded.reserve(raw.size());
+    for (char ch : raw) {
+      if (ch == '\t')
+        expanded += "    ";
+      else if (static_cast<unsigned char>(ch) >= 0x20 || static_cast<unsigned char>(ch) >= 0x80)
+        expanded.push_back(ch);
+    }
+    if (expanded.empty()) {
+      out.push_back("");
+    } else {
+      std::vector<std::string> wrapped = wrap(expanded, fontSize, maxWidth);
+      if (wrapped.empty())
+        out.push_back("");
+      else
+        out.insert(out.end(), wrapped.begin(), wrapped.end());
+    }
+    if (nl == std::string::npos)
+      break;
+    pos = nl + 1;
+  }
+  if (out.empty())
+    out.push_back("");
+  return out;
+}
+
+const Image &View::oneshotDocsList(const std::vector<std::string> &names,
+                                   const std::vector<std::string> &tags,
+                                   int selected, int scroll, int visibleRows,
+                                   bool wpActive, const std::string &wpName) {
+  const int w = 820;
+  const int h = 472;
+  const int total = int(names.size());
+  const int clampedScroll = std::max(0, std::min(scroll, std::max(0, total - visibleRows)));
+  const int endRow = std::min(total, clampedScroll + visibleRows);
+
+  std::string key = "docslist|" + std::to_string(total) + "|" + std::to_string(selected) + "|" +
+                    std::to_string(clampedScroll) + "|" + (wpActive ? "1:" : "0:") + wpName;
+  for (int i = clampedScroll; i < endRow; ++i) {
+    key.push_back('|');
+    key += names[i];
+    if (i < int(tags.size())) {
+      key.push_back(':');
+      key += tags[i];
+    }
+  }
+  if (!beginLayer(oneshotDocsLayer, key, w, h))
+    return oneshotDocsLayer.image;
+
+  Canvas cv{surface, surfaceW, surfaceH};
+  const std::array<int, 3> accent{{155, 115, 220}};
+  const GlassEdge rim{170, 88, 125};
+
+  glassFill(cv, 0, 0, float(w), float(h), 14, {12, 13, 18}, 240);
+  glassFill(cv, 0, 0, float(w), 52, 14, {22, 24, 34}, 220);
+  glassFill(cv, 0, 38, float(w), 52, 0, {22, 24, 34}, 220);
+  glassFill(cv, 0, 51, float(w), 52, 0, accent, 125);
+  glassEdge(cv, 0, 0, float(w), float(h), 14, 1.5f, rim);
+
+  label(24, 14, "OneShot: Docs & Wallpaper", 21, {255, 255, 255}, 255, true, -1, 520);
+  const int docCount = std::max(0, total - 1);
+  const std::string countText = std::to_string(docCount) + (docCount == 1 ? " document" : " documents");
+  label(w - 24, 18, countText, 15, {195, 198, 215}, 240, false, 1, 220);
+
+  const int rowX = 22;
+  const int rowW = w - 48;
+  const int rowH = 42;
+  const int listTop = 64;
+
+  for (int i = clampedScroll; i < endRow; ++i) {
+    const int ry = listTop + (i - clampedScroll) * (rowH + 4);
+    const bool isSel = (i == selected);
+    const bool isWp = (i == 0);
+    if (isSel) {
+      glassFill(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, accent, 215);
+      glassEdge(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, 1.2f, {235, 190, 210});
+    } else if (isWp) {
+      glassFill(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, {34, 29, 52}, 205);
+      glassEdge(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, 1.0f, {130, 85, 120});
+    } else {
+      glassFill(cv, float(rowX), float(ry), float(rowX + rowW), float(ry + rowH), 8, {24, 26, 36}, 175);
+    }
+
+    const std::string &rowName = names[i];
+    const std::string rowTag = (i < int(tags.size())) ? tags[i] : "";
+    const int tagRoom = 155;
+    const std::array<int, 3> textCol = isSel ? std::array<int, 3>{{255, 255, 255}}
+                                             : (isWp ? std::array<int, 3>{{238, 228, 255}}
+                                                     : std::array<int, 3>{{228, 232, 242}});
+    label(rowX + 16, ry + 10, rowName, 18, textCol, 255, isSel || isWp, -1, rowW - tagRoom - 26);
+
+    if (!rowTag.empty()) {
+      const std::array<int, 3> tagCol = isSel ? std::array<int, 3>{{255, 245, 255}}
+                                              : (isWp && wpActive ? std::array<int, 3>{{168, 236, 178}}
+                                                                  : std::array<int, 3>{{168, 174, 196}});
+      label(rowX + rowW - 14, ry + 12, rowTag, 14, tagCol, 245, isSel, 1, tagRoom);
+    }
+  }
+
+  if (docCount == 0) {
+    label(w / 2, listTop + rowH + 42, "No documents found in ux0:/data/hardrpg/oneshot_docs/", 16,
+          {165, 170, 188}, 235, false, 0, w - 64);
+  }
+
+  // Scrollbar when list exceeds visibleRows
+  if (total > visibleRows) {
+    const int sbX = w - 18;
+    const int sbTop = listTop;
+    const int sbH = visibleRows * (rowH + 4) - 4;
+    glassFill(cv, float(sbX), float(sbTop), float(sbX + 6), float(sbTop + sbH), 3, {42, 46, 62}, 180);
+    const int thumbH = std::max(26, sbH * visibleRows / total);
+    const int maxScroll = std::max(1, total - visibleRows);
+    const int thumbY = sbTop + (sbH - thumbH) * clampedScroll / maxScroll;
+    glassFill(cv, float(sbX), float(thumbY), float(sbX + 6), float(thumbY + thumbH), 3, accent, 235);
+  }
+
+  // Footer hint bar
+  glassFill(cv, 0, float(h - 38), float(w), float(h), 0, {18, 20, 28}, 220);
+  glassFill(cv, 0, float(h - 38), float(w), float(h - 37), 0, accent, 90);
+  label(w / 2, h - 27, "D-Pad: Navigate   X: Open   O: Close   L+R+Triangle: Toggle", 14,
+        {192, 196, 212}, 245, false, 0, w - 32);
+
+  endLayer();
+  return oneshotDocsLayer.image;
+}
+
+const Image &View::oneshotTextViewer(const std::string &title,
+                                     const std::vector<std::string> &lines,
+                                     int scroll, int visibleLines) {
+  const int w = 860;
+  const int h = 486;
+  const int total = int(lines.size());
+  const int clampedScroll = std::max(0, std::min(scroll, std::max(0, total - visibleLines)));
+  const int endLine = std::min(total, clampedScroll + visibleLines);
+
+  std::string key = "docstxt|" + title + "|" + std::to_string(total) + "|" + std::to_string(clampedScroll);
+  for (int i = clampedScroll; i < endLine; ++i) {
+    key.push_back('\n');
+    key += lines[i];
+  }
+  if (!beginLayer(oneshotDocsLayer, key, w, h))
+    return oneshotDocsLayer.image;
+
+  Canvas cv{surface, surfaceW, surfaceH};
+  const std::array<int, 3> accent{{155, 115, 220}};
+  const GlassEdge rim{170, 88, 125};
+
+  glassFill(cv, 0, 0, float(w), float(h), 14, {12, 13, 18}, 244);
+  glassFill(cv, 0, 0, float(w), 48, 14, {22, 24, 34}, 225);
+  glassFill(cv, 0, 34, float(w), 48, 0, {22, 24, 34}, 225);
+  glassFill(cv, 0, 47, float(w), 48, 0, accent, 125);
+  glassEdge(cv, 0, 0, float(w), float(h), 14, 1.5f, rim);
+
+  label(22, 12, title.empty() ? "Document" : title, 19, {255, 255, 255}, 255, true, -1, w - 210);
+  const std::string rangeStr = total > 0
+                                   ? ("Lines " + std::to_string(clampedScroll + 1) + "-" +
+                                      std::to_string(endLine) + " / " + std::to_string(total))
+                                   : "Empty";
+  label(w - 22, 16, rangeStr, 14, {192, 196, 212}, 240, false, 1, 180);
+
+  const int textX = 26;
+  const int textTop = 60;
+  const int lineH = 25;
+  const int textW = w - 66;
+  for (int i = clampedScroll; i < endLine; ++i) {
+    const int y = textTop + (i - clampedScroll) * lineH;
+    if (!lines[i].empty())
+      label(textX, y, lines[i], 17, {240, 242, 248}, 255, false, -1, textW);
+  }
+
+  if (total > visibleLines) {
+    const int sbX = w - 18;
+    const int sbTop = textTop;
+    const int sbH = visibleLines * lineH;
+    glassFill(cv, float(sbX), float(sbTop), float(sbX + 6), float(sbTop + sbH), 3, {42, 46, 62}, 180);
+    const int thumbH = std::max(24, sbH * visibleLines / total);
+    const int maxScroll = std::max(1, total - visibleLines);
+    const int thumbY = sbTop + (sbH - thumbH) * clampedScroll / maxScroll;
+    glassFill(cv, float(sbX), float(thumbY), float(sbX + 6), float(thumbY + thumbH), 3, accent, 235);
+  }
+
+  glassFill(cv, 0, float(h - 38), float(w), float(h), 0, {18, 20, 28}, 225);
+  glassFill(cv, 0, float(h - 38), float(w), float(h - 37), 0, accent, 90);
+  label(w / 2, h - 27, "D-Pad Up/Down: Scroll   Left/Right: Page   O: Back   L+R+Triangle: Close", 14,
+        {192, 196, 212}, 245, false, 0, w - 32);
+
+  endLayer();
+  return oneshotDocsLayer.image;
+}
+
+const Image &View::oneshotCaptionBar(const std::string &leftText, const std::string &rightText) {
+  const int w = 960;
+  const int h = 38;
+  const std::string key = "cap|" + leftText + "|" + rightText;
+  if (!beginLayer(oneshotCaptionLayer, key, w, h))
+    return oneshotCaptionLayer.image;
+
+  Canvas cv{surface, surfaceW, surfaceH};
+  glassFill(cv, 0, 0, float(w), float(h), 0, {10, 11, 16}, 228);
+  glassFill(cv, 0, 0, float(w), 1.5f, 0, {155, 115, 220}, 135);
+  label(20, 9, leftText, 16, {245, 246, 250}, 255, true, -1, 560);
+  label(w - 20, 10, rightText, 14, {195, 200, 218}, 245, false, 1, 360);
+
+  endLayer();
+  return oneshotCaptionLayer.image;
+}
+
+const Image &View::oneshotStatusCard(const std::string &title, const std::string &message) {
+  const int w = 620;
+  const int h = 216;
+  const std::string key = "status|" + title + "|" + message;
+  if (!beginLayer(oneshotDocsLayer, key, w, h))
+    return oneshotDocsLayer.image;
+
+  Canvas cv{surface, surfaceW, surfaceH};
+  const std::array<int, 3> accent{{155, 115, 220}};
+  glassFill(cv, 0, 0, float(w), float(h), 14, {12, 13, 18}, 240);
+  glassFill(cv, 0, 0, float(w), 48, 14, {22, 24, 34}, 220);
+  glassFill(cv, 0, 34, float(w), 48, 0, {22, 24, 34}, 220);
+  glassFill(cv, 0, 47, float(w), 48, 0, accent, 125);
+  glassEdge(cv, 0, 0, float(w), float(h), 14, 1.5f, {170, 88, 125});
+
+  label(24, 12, title, 20, {255, 255, 255}, 255, true, -1, w - 48);
+  std::vector<std::string> lines = wrapOneshotText(message, 18, w - 56);
+  if (lines.size() > 4)
+    lines.resize(4);
+  const int startY = 74 + std::max(0, (4 - int(lines.size())) * 10);
+  for (size_t i = 0; i < lines.size(); ++i)
+    label(w / 2, startY + int(i) * 24, lines[i], 18, {236, 238, 246}, 255, false, 0, w - 56);
+
+  label(w / 2, h - 28, "O: Back   L+R+Triangle: Close", 14, {182, 186, 204}, 240, false, 0, w - 32);
+
+  endLayer();
+  return oneshotDocsLayer.image;
+}
+
 void drawGameButtons(Image &image, int gameX, bool keyboardOpen, bool menuLit) {
   KeyboardRect menu;
   const bool hasMenu = GameKeyboard::menuRect(gameX, menu);

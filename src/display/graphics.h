@@ -34,6 +34,7 @@ struct THEORAPLAY_VideoFrame;
 struct Movie;
 namespace hardrpg { struct Image; }
 
+#include <cstdint>
 #include <string>
 
 class Graphics
@@ -132,5 +133,13 @@ private:
 #define GFX_UNLOCK shState->graphics().unlock()
 
 void oneshotMapDebugLog(const char *fmt, ...);
+
+struct OneshotWallpaperState {
+    bool active = false;
+    std::string name;
+    std::string imagePath;
+    uint32_t color = 0;
+};
+OneshotWallpaperState oneshotGetWallpaperState();
 
 #endif // GRAPHICS_H
