@@ -433,6 +433,8 @@ try { exp } catch (...) {}
     SET_STRINGOPT(windowTitle, windowTitle);
     SET_OPT(fixedFramerate, integer);
     SET_OPT(frameSkip, boolean);
+    if (game.scripts == "Data/xScripts.rxdata")
+        frameSkip = true;
     SET_OPT(syncToRefreshrate, boolean);
     fillStringVec(opts["solidFonts"], solidFonts);
     for (std::string & solidFont : solidFonts)
@@ -656,6 +658,7 @@ void Config::readGameINI() {
             game.title = "OneShot";
         game.scripts = "Data/xScripts.rxdata";
         rgssVersion = 1;
+        frameSkip = true;
     }
     
     try {

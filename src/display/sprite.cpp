@@ -1168,51 +1168,71 @@ void Sprite::draw()
             scalingMethod = NearestNeighbor;
         }
 
-        SpriteShader &shader = shState->shaders().sprite;
-        
-        shader.bind();
-        shader.applyViewportProj();
-        shader.setSpriteMat(p->trans.getMatrix());
-        Bitmap *source = p->bitmap->hasHires() && !p->megaBitmap ?
-            p->bitmap->getHires() : p->bitmap;
-        /* A downscaled window (megaScale < 1) keeps source-space effects
-         * (bush, pattern) aligned: texCoord/scale + offset = source pixel. */
-        const Vec2 &ms = p->megaBitmap ? p->megaScale : Vec2(1, 1);
-        shader.setSourceRegion(p->megaBitmap ? Vec2(p->megaRect.x * ms.x, p->megaRect.y * ms.y) : Vec2(0, 0),
-                               Vec2(source->width() * ms.x, source->height() * ms.y));
+        const bool fullEffect =
+            p->bushDepth != 0 ||
+            p->invert ||
+            (p->pattern && !p->pattern->isDisposed());
 
-        shader.setTone(p->tone->norm);
-        shader.setOpacity(p->opacity.norm);
-        shader.setBushDepth(p->bushY, p->bushUnder, p->bushSlope, p->bushIntercept);
-        shader.setBushOpacity(p->bushOpacity.norm);
-        
-        if (p->pattern && p->patternOpacity > 0) {
-            if (p->pattern->hasHires()) {
-                Debug() << "BUG: High-res Sprite pattern not implemented";
-            }
-
-            shader.setPattern(p->pattern->getGLTypesForSampling().tex, Vec2(p->pattern->width(), p->pattern->height()));
-            shader.setPatternBlendType(p->patternBlendType);
-            shader.setPatternTile(p->patternTile);
-            shader.setPatternZoom(p->patternZoom);
-            shader.setPatternOpacity(p->patternOpacity.norm);
-            shader.setPatternScroll(p->patternScroll);
-            shader.setShouldRenderPattern(true);
-        }
-        else {
-            shader.setShouldRenderPattern(false);
-        }
-        
-        shader.setInvert(p->invert);
-        
         /* When both flashing and effective color are set,
          * the one with higher alpha will be blended */
         const Vec4 *blend = (flashing && flashColor.w > p->color->norm.w) ?
         &flashColor : &p->color->norm;
-        
-        shader.setColor(*blend);
-        
-        base = &shader;
+
+        if (!fullEffect)
+        {
+            ToneSpriteShader &shader = shState->shaders().toneSprite;
+
+            shader.bind();
+            shader.applyViewportProj();
+            shader.setSpriteMat(p->trans.getMatrix());
+            shader.setTone(p->tone->norm);
+            shader.setColor(*blend);
+            shader.setOpacity(p->opacity.norm);
+
+            base = &shader;
+        }
+        else
+        {
+            SpriteShader &shader = shState->shaders().sprite;
+            
+            shader.bind();
+            shader.applyViewportProj();
+            shader.setSpriteMat(p->trans.getMatrix());
+            Bitmap *source = p->bitmap->hasHires() && !p->megaBitmap ?
+                p->bitmap->getHires() : p->bitmap;
+            /* A downscaled window (megaScale < 1) keeps source-space effects
+             * (bush, pattern) aligned: texCoord/scale + offset = source pixel. */
+            const Vec2 &ms = p->megaBitmap ? p->megaScale : Vec2(1, 1);
+            shader.setSourceRegion(p->megaBitmap ? Vec2(p->megaRect.x * ms.x, p->megaRect.y * ms.y) : Vec2(0, 0),
+                                   Vec2(source->width() * ms.x, source->height() * ms.y));
+
+            shader.setTone(p->tone->norm);
+            shader.setOpacity(p->opacity.norm);
+            shader.setBushDepth(p->bushY, p->bushUnder, p->bushSlope, p->bushIntercept);
+            shader.setBushOpacity(p->bushOpacity.norm);
+            
+            if (p->pattern && p->patternOpacity > 0) {
+                if (p->pattern->hasHires()) {
+                    Debug() << "BUG: High-res Sprite pattern not implemented";
+                }
+
+                shader.setPattern(p->pattern->getGLTypesForSampling().tex, Vec2(p->pattern->width(), p->pattern->height()));
+                shader.setPatternBlendType(p->patternBlendType);
+                shader.setPatternTile(p->patternTile);
+                shader.setPatternZoom(p->patternZoom);
+                shader.setPatternOpacity(p->patternOpacity.norm);
+                shader.setPatternScroll(p->patternScroll);
+                shader.setShouldRenderPattern(true);
+            }
+            else {
+                shader.setShouldRenderPattern(false);
+            }
+            
+            shader.setInvert(p->invert);
+            shader.setColor(*blend);
+            
+            base = &shader;
+        }
     }
     else if (p->opacity != 255)
     {

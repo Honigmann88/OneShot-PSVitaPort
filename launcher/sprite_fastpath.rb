@@ -68,6 +68,8 @@ module HardRPGSpriteFastPath
         install_xp
       elsif defined?(Sprite_Base) && Sprite_Character.superclass == Sprite_Base
         install_vxa
+      elsif defined?(Oneshot) && defined?(RPG::Sprite) && Sprite_Character.method_defined?(:update_fast)
+        install_oneshot
       else
         @status = 'off (unknown Sprite_Character)'
       end
@@ -200,6 +202,203 @@ module HardRPGSpriteFastPath
       end
       watch(Game_Character, XP_WATCH)
       @status = 'on (XP)'
+    end
+
+    def oneshot_char_trans_exists?(translation_name)
+      @oneshot_char_trans ||= {}
+      v = @oneshot_char_trans[translation_name]
+      return v unless v.nil?
+      @oneshot_char_trans[translation_name] = File.exists?("Graphics/Characters/#{translation_name}.png")
+    end
+
+    def oneshot_lightmap_missing?(name)
+      @oneshot_lightmap_missing ||= { '' => true }
+      @oneshot_lightmap_missing[name] == true
+    end
+
+    def oneshot_mark_lightmap_missing(name)
+      @oneshot_lightmap_missing ||= { '' => true }
+      @oneshot_lightmap_missing[name] = true
+    end
+
+    def install_oneshot
+      Sprite_Character.class_eval do
+        alias_method :hardrpg_oneshot_default_update, :update
+        alias_method :hardrpg_oneshot_default_update_fast, :update_fast
+
+        def update
+          return hardrpg_oneshot_default_update if $hardrpg_sprite_fastpath_off
+          c = @character
+          @vita_has_light = !@light_sprite.bitmap.nil? if @vita_has_light.nil?
+
+          # Graphic change check (must run first so @cw/@ch/ox/oy are always valid)
+          if @tile_id != c.tile_id ||
+             @character_name != c.character_name ||
+             @character_hue != c.character_hue
+            @tile_id = c.tile_id
+            @character_name = c.character_name
+            @character_hue = c.character_hue
+            @vita_last_sx = nil
+            @vita_last_sy = nil
+            @vita_last_x = nil
+            @vita_last_y = nil
+            @vita_last_z = nil
+            @vita_last_op = nil
+            @vita_last_vis = nil
+            @vita_last_bd = nil
+            @vita_last_lvp = nil
+            if @tile_id >= 384
+              @sprite.bitmap = RPG::Cache.tile($game_map.tileset_name, @tile_id, c.character_hue)
+              @light_sprite.bitmap = nil
+              @light_sprite.visible = false
+              @vita_has_light = false
+              @sprite.src_rect.set(0, 0, 32, 32)
+              self.ox = 16
+              self.oy = 32
+            else
+              name = @character_name
+              if name.empty?
+                @sprite.bitmap = RPG::Cache.character(name, c.character_hue)
+              else
+                translation_name = "#{$persistent.langcode}/#{name}"
+                if HardRPGSpriteFastPath.oneshot_char_trans_exists?(translation_name)
+                  @sprite.bitmap = RPG::Cache.character(translation_name, c.character_hue)
+                else
+                  @sprite.bitmap = RPG::Cache.character(name, c.character_hue)
+                end
+              end
+              if HardRPGSpriteFastPath.oneshot_lightmap_missing?(name)
+                @light_sprite.bitmap = nil
+                @light_sprite.visible = false
+                @vita_has_light = false
+              else
+                begin
+                  @light_sprite.bitmap = RPG::Cache.lightmap(name)
+                  @light_sprite.visible = true
+                  @vita_has_light = true
+                rescue
+                  HardRPGSpriteFastPath.oneshot_mark_lightmap_missing(name)
+                  @light_sprite.bitmap = nil
+                  @light_sprite.visible = false
+                  @vita_has_light = false
+                end
+              end
+              @cw = @sprite.bitmap.width / 4
+              @ch = @sprite.bitmap.height / 4
+              self.ox = @cw / 2
+              self.oy = @ch
+            end
+          end
+
+          vis = !c.transparent
+          op = c.opacity
+          has_light = @vita_has_light
+          @vita_offscreen = false
+
+          # Invisible / zero-opacity sprites (e.g. Barrens phosphor sparkles waiting
+          # between flashes) skip transform, src_rect, and light sprite work.
+          if (!vis || op == 0) && c.animation_id == 0 && !@sprite.effect?
+            if @vita_last_vis != vis
+              @sprite.visible = vis
+              @light_sprite.visible = vis if has_light
+              @vita_last_vis = vis
+            end
+            if @vita_last_op != op
+              @sprite.opacity = op
+              @light_sprite.opacity = op if has_light
+              @vita_last_op = op
+            end
+            return
+          end
+
+          @sprite.update
+          if has_light
+            lvp = $game_screen.tone.blank? ? @viewport : @light_viewport
+            if @vita_last_lvp != lvp
+              @light_sprite.viewport = lvp
+              @vita_last_lvp = lvp
+            end
+            @light_sprite.update
+          end
+
+          if @vita_last_vis != vis
+            @sprite.visible = vis
+            @light_sprite.visible = vis if has_light
+            @vita_last_vis = vis
+          end
+
+          if @tile_id == 0
+            sx = c.pattern * @cw
+            sy = (c.direction - 2) / 2 * @ch
+            if @vita_last_sx != sx || @vita_last_sy != sy
+              @sprite.src_rect.set(sx, sy, @cw, @ch)
+              @light_sprite.src_rect.set(sx, sy, @cw, @ch) if has_light
+              @vita_last_sx = sx
+              @vita_last_sy = sy
+            end
+          end
+
+          nx = c.screen_x
+          ny = c.screen_y
+          nz = c.screen_z(@ch)
+          if @vita_last_x != nx
+            @sprite.x = nx
+            @light_sprite.x = nx if has_light
+            @vita_last_x = nx
+          end
+          if @vita_last_y != ny
+            @sprite.y = ny
+            @light_sprite.y = ny if has_light
+            @vita_last_y = ny
+          end
+          if @vita_last_z != nz
+            @sprite.z = nz
+            @light_sprite.z = nz if has_light
+            @vita_last_z = nz
+          end
+
+          if @vita_last_op != op
+            @sprite.opacity = op
+            @light_sprite.opacity = op if has_light
+            @vita_last_op = op
+          end
+
+          bt = c.blend_type
+          if @vita_last_bt != bt
+            @sprite.blend_type = bt
+            @vita_last_bt = bt
+          end
+
+          bd = c.bush_depth
+          if @vita_last_bd != bd
+            @sprite.bush_depth = bd
+            @light_sprite.bush_depth = bd if has_light
+            @vita_last_bd = bd
+          end
+
+          if c.animation_id != 0
+            animation = $data_animations[c.animation_id]
+            animation(animation, true)
+            c.animation_id = 0
+          end
+        end
+
+        def update_fast
+          return hardrpg_oneshot_default_update_fast if $hardrpg_sprite_fastpath_off
+          if @character.animation_id == 0 && !@sprite.effect?
+            unless @vita_offscreen
+              @sprite.visible = false
+              @light_sprite.visible = false if @vita_has_light
+              @vita_last_vis = false
+              @vita_offscreen = true
+            end
+            return
+          end
+          @vita_offscreen = false
+          hardrpg_oneshot_default_update_fast
+        end
+      end
+      @status = 'on (OneShot)'
     end
   end
 end

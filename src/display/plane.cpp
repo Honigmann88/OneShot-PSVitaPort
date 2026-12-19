@@ -315,7 +315,7 @@ void Plane::draw()
 
 	ShaderBase *base;
 
-	if (p->color->hasEffect() || p->tone->hasEffect() || p->opacity != 255)
+	if (p->color->hasEffect() || p->tone->hasEffect())
 	{
 		PlaneShader &shader = shState->shaders().plane;
 
@@ -325,6 +325,17 @@ void Plane::draw()
 		shader.setColor(p->color->norm);
 		shader.setFlash(Vec4());
 		shader.setOpacity(p->opacity.norm);
+
+		base = &shader;
+	}
+	else if (p->opacity != 255)
+	{
+		AlphaPlaneShader &shader = shState->shaders().alphaPlane;
+
+		shader.bind();
+		shader.applyViewportProj();
+		shader.setTranslation(Vec2i());
+		shader.setAlpha(p->opacity.norm);
 
 		base = &shader;
 	}

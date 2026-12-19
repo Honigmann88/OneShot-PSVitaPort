@@ -1153,6 +1153,56 @@ void AlphaSpriteShader::setAlpha(float value)
 }
 
 
+AlphaPlaneShader::AlphaPlaneShader()
+	: ShaderBase("AlphaPlaneShader")
+{
+	INIT_SHADER(simple, simpleAlphaUni, AlphaPlaneShader);
+
+	ShaderBase::init();
+
+	GET_U(alpha);
+}
+
+void AlphaPlaneShader::setAlpha(float value)
+{
+	gl.Uniform1f(u_alpha, value);
+}
+
+
+ToneSpriteShader::ToneSpriteShader()
+	: ShaderBase("ToneSpriteShader")
+{
+	INIT_SHADER(sprite, tilemap, ToneSpriteShader);
+
+	ShaderBase::init();
+
+	GET_U(spriteMat);
+	GET_U(tone);
+	GET_U(color);
+	GET_U(opacity);
+}
+
+void ToneSpriteShader::setSpriteMat(const float value[16])
+{
+	gl.UniformMatrix4fv(u_spriteMat, 1, GL_FALSE, value);
+}
+
+void ToneSpriteShader::setTone(const Vec4 &tone)
+{
+	setVec4Uniform(u_tone, tone);
+}
+
+void ToneSpriteShader::setColor(const Vec4 &color)
+{
+	setVec4Uniform(u_color, color);
+}
+
+void ToneSpriteShader::setOpacity(float value)
+{
+	gl.Uniform1f(u_opacity, value);
+}
+
+
 TransShader::TransShader()
 	: ShaderBase("TransShader")
 {
@@ -1420,6 +1470,40 @@ void TilemapShader::setOpacity(float value)
 }
 
 void TilemapShader::setAnimation(int value, int frames[7])
+{
+	if (u_cpuAniOffsets >= 0)
+	{
+		GLfloat offsets[14];
+		for (int i = 0; i < 7; ++i)
+		{
+			const int frameCount = frames[i] > 0 ? frames[i] : 1;
+			const int frame = value % frameCount;
+			offsets[i * 2] = static_cast<GLfloat>((frame % 8) * 96);
+			offsets[i * 2 + 1] = static_cast<GLfloat>((frame / 8) * 32);
+		}
+
+		gl.Uniform2fv(u_cpuAniOffsets, 7, offsets);
+		return;
+	}
+
+	gl.Uniform1i(u_aniIndex, value);
+	gl.Uniform1iv(u_atFrames, 7, frames);
+}
+
+
+TilemapSimpleShader::TilemapSimpleShader()
+	: ShaderBase("TilemapSimpleShader")
+{
+	INIT_SHADER(tilemap, simple, TilemapSimpleShader);
+
+	ShaderBase::init();
+
+	GET_U(cpuAniOffsets);
+	GET_U(aniIndex);
+	GET_U(atFrames);
+}
+
+void TilemapSimpleShader::setAnimation(int value, int frames[7])
 {
 	if (u_cpuAniOffsets >= 0)
 	{

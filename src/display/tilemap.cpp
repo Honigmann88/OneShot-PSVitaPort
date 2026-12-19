@@ -1470,6 +1470,7 @@ struct TilemapPrivate
 		/* Ensure global IBO size */
 		shState->ensureQuadIBO(quadCount);
 
+#ifdef MKXPZ_VITA_DIAGNOSTICS
 		vitaDiagLog("TMXP", "quads ground=%u total=%u vbo=%u",
 		            (unsigned)groundQuadCount, (unsigned)quadCount,
 		            (unsigned)quadDataSize(quadCount));
@@ -1502,6 +1503,7 @@ struct TilemapPrivate
 			vitaDiagLog("TMXP", "vertfnv=%08x rugquads=%u holequads=%u",
 			            h, (unsigned)rugQuads, (unsigned)holeQuads);
 		}
+#endif
 	}
 
 	void bindShader(ShaderBase *&shaderVar)
@@ -1518,7 +1520,7 @@ struct TilemapPrivate
 				            atlas.nATFrames[6]);
 			}
 		}
-		if (tiles.animated || color->hasEffect() || tone->hasEffect() || opacity != 255)
+		if (color->hasEffect() || tone->hasEffect() || opacity != 255)
 		{
 			TilemapShader &tilemapShader = shState->shaders().tilemap;
 			tilemapShader.bind();
@@ -1529,6 +1531,15 @@ struct TilemapPrivate
 			tilemapShader.setAnimation(tiles.aniIdx / atFrameDur,
 			                           atlas.nATFrames);
 			shaderVar = &tilemapShader;
+		}
+		else if (tiles.animated)
+		{
+			TilemapSimpleShader &tilemapSimple = shState->shaders().tilemapSimple;
+			tilemapSimple.bind();
+			tilemapSimple.applyViewportProj();
+			tilemapSimple.setAnimation(tiles.aniIdx / atFrameDur,
+			                           atlas.nATFrames);
+			shaderVar = &tilemapSimple;
 		}
 		else
 		{

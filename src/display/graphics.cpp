@@ -110,6 +110,8 @@ struct VitaGLTexturePrefix
 #include <time.h>
 #include <cmath>
 #include <climits>
+#include <cstdarg>
+#include <cstdio>
 
 
 #define DEF_SCREEN_W (rgssVer == 1 ? 640 : 544)
@@ -1200,11 +1202,56 @@ public:
     void requestViewportRender(const Vec4 &c, const Vec4 &f, const Vec4 &t) {
         const IntRect &viewpRect = glState.scissorBox.get();
         const IntRect &screenRect = geometry.rect;
+        {
+            static bool prevDarkEffect = false;
+            const bool isDark = (t.x <= -0.75f && t.y <= -0.75f && t.z <= -0.75f) ||
+                                (c.w >= 0.75f && c.x < 0.15f && c.y < 0.15f && c.z < 0.15f) ||
+                                (f.w >= 0.75f && f.x < 0.15f && f.y < 0.15f && f.z < 0.15f);
+            if (isDark != prevDarkEffect) {
+                prevDarkEffect = isDark;
+                oneshotMapDebugLog(
+                    "VP_EFFECT dark=%d t=(%.2f,%.2f,%.2f,%.2f) c=(%.2f,%.2f,%.2f,%.2f) "
+                    "f=(%.2f,%.2f,%.2f,%.2f) viewp=(%d,%d,%d,%d)",
+                    (int)isDark, t.x, t.y, t.z, t.w, c.x, c.y, c.z, c.w,
+                    f.x, f.y, f.z, f.w,
+                    viewpRect.x, viewpRect.y, viewpRect.w, viewpRect.h);
+            }
+        }
         
         const bool toneRGBEffect = t.xyzNotNull();
         const bool toneGrayEffect = t.w != 0;
         const bool colorEffect = c.w > 0;
         const bool flashEffect = f.w > 0;
+        const bool tonePureBlack = (t.x <= -1.0f && t.y <= -1.0f && t.z <= -1.0f);
+
+        if (tonePureBlack) {
+            /* Pure-black tone clamps all RGB inside scissorBox to (0,0,0)
+             * regardless of gray; skip PingPong FBO swap and GrayShader. */
+            FlatColorShader &shader = shState->shaders().flatColor;
+            shader.bind();
+            shader.applyViewportProj();
+
+            glState.blend.pushSet(false);
+            shader.setColor(Vec4(0, 0, 0, 1));
+            screenQuad.draw();
+            glState.blend.pop();
+
+            if (colorEffect || flashEffect) {
+                gl.BlendEquation(GL_FUNC_ADD);
+                gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO,
+                                     GL_ONE);
+                if (colorEffect) {
+                    shader.setColor(c);
+                    screenQuad.draw();
+                }
+                if (flashEffect) {
+                    shader.setColor(f);
+                    screenQuad.draw();
+                }
+                glState.blendMode.refresh();
+            }
+            return;
+        }
         
         if (toneGrayEffect) {
             pp.swapRender();
@@ -1404,10 +1451,8 @@ struct FPSLimiter {
          * to the ideal timestep */
         toDelay -= adj.idealDiff;
         
-        if (toDelay < 0)
-            toDelay = 0;
-        
-        delayTicks(toDelay);
+        if (toDelay > 0)
+            delayTicks(toDelay);
         
         uint64_t now = lastTickCount = SDL_GetPerformanceCounter();
         int64_t diff = now - adj.last;
@@ -1416,6 +1461,8 @@ struct FPSLimiter {
         /* Recalculate our temporal position
          * relative to the ideal timestep */
         adj.idealDiff = diff - tpf + adj.idealDiff;
+        if (adj.idealDiff > tpf * 4)
+            adj.idealDiff = tpf * 4;
         
         if (adj.resetFlag) {
             adj.idealDiff = 0;
@@ -1423,14 +1470,20 @@ struct FPSLimiter {
         }
     }
     
-    void resetFrameAdjust() { adj.resetFlag = true; }
+    void resetFrameAdjust() {
+        uint64_t now = SDL_GetPerformanceCounter();
+        lastTickCount = now;
+        adj.last = now;
+        adj.idealDiff = 0;
+        adj.resetFlag = false;
+    }
     
     /* If we're more than a full frame's worth
      * of ticks behind the ideal timestep,
      * there's no choice but to skip frame(s)
      * to catch up */
     bool frameSkipRequired() const {
-        if (disabled)
+        if (disabled || adj.resetFlag)
             return false;
         
         return adj.idealDiff > tpf;
@@ -1818,6 +1871,7 @@ struct GraphicsPrivate {
     
     // Can be set from Ruby. Takes priority over config setting.
     bool useFrameSkip;
+    int consecutiveFrameSkips = 0;
     
     bool frozen;
     TEXFBO frozenScene;
@@ -2381,6 +2435,7 @@ struct GraphicsPrivate {
     void redrawScreen() {
         if (skipFastForwardFrame())
             return;
+        consecutiveFrameSkips = 0;
         FrameProfile::Scope profile(FrameProfile::ScreenBlit);
         screen.composite();
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
@@ -3025,10 +3080,15 @@ void Graphics::update(bool checkForShutdown) {
     }
     
     if (p->fpsLimiter.frameSkipRequired()) {
-        if (p->useFrameSkip) {
-            /* Skip frame */
+        if (p->useFrameSkip && p->consecutiveFrameSkips < 2) {
+            /* Skip draw while preserving 60 Hz logic speed */
+            ++p->consecutiveFrameSkips;
             { FrameProfile::Scope pacing(FrameProfile::Pacing); p->fpsLimiter.delay(); }
             ++p->frameCount;
+            Bitmap::frameTick();
+#ifdef __vita__
+            shState->audio().pumpPendingSE();
+#endif
             p->threadData->ethread->notifyFrame();
             
             return;
@@ -3055,6 +3115,7 @@ void Graphics::update(bool checkForShutdown) {
 
 void Graphics::freeze() {
     p->frozen = true;
+    oneshotMapDebugLog("GFX_FREEZE bright=%d", p->brightness);
     
     p->checkShutDownReset();
     p->checkResize();
@@ -3065,6 +3126,8 @@ void Graphics::freeze() {
 
 void Graphics::transition(int duration, const char *filename, int vague) {
     p->checkSyncLock();
+    oneshotMapDebugLog("GFX_TRANS dur=%d file=%s frozen=%d bright=%d",
+                       duration, filename ? filename : "", (int)p->frozen, p->brightness);
     
     if (!p->frozen)
         return;
@@ -3527,8 +3590,34 @@ void Graphics::setBrightness(int value) {
     if (p->brightness == value)
         return;
     
+    if (value <= 16 || p->brightness <= 16 || value == 255)
+        oneshotMapDebugLog("GFX_BRIGHT %d->%d", p->brightness, value);
+    
     p->brightness = value;
     p->screen.setBrightness(value / 255.0);
+}
+
+void oneshotMapDebugLog(const char *fmt, ...) {
+#ifdef __vita__
+    if (!shState || shState->config().game.scripts != "Data/xScripts.rxdata")
+        return;
+    static int logLines = 0;
+    if (logLines >= 600)
+        return;
+    ++logLines;
+    FILE *fp = std::fopen("ux0:/data/hardrpg/oneshot_map_debug.txt", "a");
+    if (!fp)
+        return;
+    std::fprintf(fp, "[f=%d] ", shState->graphics().getFrameCount());
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(fp, fmt, args);
+    va_end(args);
+    std::fputc('\n', fp);
+    std::fclose(fp);
+#else
+    (void)fmt;
+#endif
 }
 
 void Graphics::showAchievement(const std::string &name, const std::string &description, const std::string &icon) {

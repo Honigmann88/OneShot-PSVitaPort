@@ -131,4 +131,6 @@ private:
 #define GFX_LOCK shState->graphics().lock()
 #define GFX_UNLOCK shState->graphics().unlock()
 
+void oneshotMapDebugLog(const char *fmt, ...);
+
 #endif // GRAPHICS_H
